@@ -12,8 +12,16 @@ test-results/
 supabase/.temp/
 server/**/bin/
 server/**/obj/
+server/**/publish/
+server/**/appsettings.*.local.json
+secrets.json
+*.pfx
+*.pem
+*.key
 .vs/
 *.user
 *.suo
 .DS_Store
 Thumbs.db
+blob-report/
+playwright/.cache/

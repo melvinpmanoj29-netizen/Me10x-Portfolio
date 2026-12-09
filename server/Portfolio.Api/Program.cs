@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using System.Security.Claims;
+using Portfolio.Api.Admin;
 using Portfolio.Api.Security;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.DataProtection;
@@ -31,13 +32,13 @@ else if (!string.IsNullOrWhiteSpace(builder.Configuration["Security:KeyRingDirec
     ProtectedKeyRing.Configure(protection, builder.Configuration["Security:KeyRingDirectory"], certificate);
 }
 builder.Services.AddSingleton<MfaSecrets>();
-builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options => { options.Cookie.HttpOnly = true; options.Cookie.SecurePolicy = CookieSecurePolicy.Always; options.Cookie.SameSite = SameSiteMode.Strict; options.ExpireTimeSpan = TimeSpan.FromHours(1); options.SlidingExpiration = false; options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = 401; return Task.CompletedTask; }; options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = 403; return Task.CompletedTask; }; options.Events.OnValidatePrincipal = async context => {
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options => { options.Cookie.HttpOnly = true; options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always; options.Cookie.SameSite = SameSiteMode.Strict; options.ExpireTimeSpan = TimeSpan.FromHours(1); options.SlidingExpiration = false; options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = 401; return Task.CompletedTask; }; options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = 403; return Task.CompletedTask; }; options.Events.OnValidatePrincipal = async context => {
     var id = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier); var version = context.Principal?.FindFirstValue("session_version"); var cs = context.HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetConnectionString("Portfolio");
     if (!Guid.TryParse(id, out var userId) || !int.TryParse(version, out var sessionVersion) || string.IsNullOrWhiteSpace(cs)) { context.RejectPrincipal(); return; }
     try { await using var db = new SqlConnection(cs); await db.OpenAsync(context.HttpContext.RequestAborted); await using var command = new SqlCommand("SELECT COUNT(*) FROM dbo.admin_users WHERE id=@id AND enabled=1 AND session_version=@version", db); command.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = userId; command.Parameters.Add("@version", SqlDbType.Int).Value = sessionVersion; if (Convert.ToInt32(await command.ExecuteScalarAsync(context.HttpContext.RequestAborted)) != 1) context.RejectPrincipal(); } catch (SqlException) { context.RejectPrincipal(); }
 }; });
 builder.Services.AddAuthorization();
-builder.Services.AddAntiforgery(options => { options.HeaderName = "X-CSRF-TOKEN"; options.Cookie.SecurePolicy = CookieSecurePolicy.Always; options.Cookie.SameSite = SameSiteMode.Strict; });
+builder.Services.AddAntiforgery(options => { options.HeaderName = "X-CSRF-TOKEN"; options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always; options.Cookie.SameSite = SameSiteMode.Strict; });
 builder.Services.AddRateLimiter(options => {
     // Use only the connection address; forwarded headers require explicit trusted-proxy configuration.
     static string ClientKey(HttpContext context) => context.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? "unknown";
@@ -50,7 +51,7 @@ var app = builder.Build();
 var dummyUserId = Guid.Empty.ToString();
 var dummyPasswordHash = new PasswordHasher<string>().HashPassword(dummyUserId, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
 app.UseExceptionHandler();
-app.UseHttpsRedirection();
+if (!app.Environment.IsDevelopment()) app.UseHttpsRedirection();
 var frontendDirectory = builder.Configuration["Frontend:DistDirectory"];
 if (!string.IsNullOrWhiteSpace(frontendDirectory) && Path.IsPathFullyQualified(frontendDirectory) && Directory.Exists(Path.Combine(frontendDirectory, "assets")))
     app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(Path.Combine(frontendDirectory, "assets")), RequestPath = "/assets" });
@@ -60,9 +61,9 @@ app.UseAuthorization();
 app.UseAntiforgery();
 
 app.MapGet("/api/auth/csrf", (HttpContext context, Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery) => Results.Ok(new { token = antiforgery.GetAndStoreTokens(context).RequestToken }));
-app.MapPost("/api/auth/login", async (LoginRequest request, HttpContext context, IConfiguration config, MfaSecrets secrets, Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery, CancellationToken ct) =>
+app.MapPost("/api/auth/login", async (LoginRequest request, HttpContext context, IConfiguration config, Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery, CancellationToken ct) =>
 {
-    // Fail closed until account lockout, MFA, revocation and provisioning are implemented and tested.
+    // Fail closed outside local Development loopback or Testing.
     var testLogin = app.Environment.IsEnvironment("Testing") && config.GetValue<bool>("ExperimentalAdminLogin");
     var localDevelopment = app.Environment.IsDevelopment() && context.Connection.RemoteIpAddress is { } remote && System.Net.IPAddress.IsLoopback(remote);
     if (!testLogin && !localDevelopment) return Results.StatusCode(503);
@@ -71,26 +72,18 @@ app.MapPost("/api/auth/login", async (LoginRequest request, HttpContext context,
     var cs = config.GetConnectionString("Portfolio"); if (string.IsNullOrEmpty(cs)) return Results.StatusCode(503);
     await using var connection = new SqlConnection(cs); await connection.OpenAsync(ct);
     await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
-    await using var command = new SqlCommand("SELECT id,password_hash,session_version,locked_until,mfa_confirmed,mfa_secret_protected,mfa_last_counter FROM dbo.admin_users WITH (UPDLOCK,ROWLOCK) WHERE email=@email AND enabled=1", connection, transaction);
+    await using var command = new SqlCommand("SELECT id,password_hash,session_version,locked_until FROM dbo.admin_users WITH (UPDLOCK,ROWLOCK) WHERE email=@email AND enabled=1", connection, transaction);
     command.Parameters.Add("@email", SqlDbType.NVarChar, 254).Value = request.Email.Trim();
     await using var reader = await command.ExecuteReaderAsync(ct);
     if (!await reader.ReadAsync(ct)) { await reader.DisposeAsync(); _ = new PasswordHasher<string>().VerifyHashedPassword(dummyUserId, dummyPasswordHash, request.Password); await transaction.RollbackAsync(ct); return Results.Unauthorized(); }
     var id = reader.GetGuid(0).ToString(); var hash = reader.GetString(1); var version = reader.GetInt32(2); var locked = !reader.IsDBNull(3) && reader.GetDateTime(3) > DateTime.UtcNow;
-    var mfaConfirmed = reader.GetBoolean(4); var protectedSecret = reader.IsDBNull(5) ? null : (byte[])reader[5]; long? lastCounter = reader.IsDBNull(6) ? null : reader.GetInt64(6);
     await reader.DisposeAsync();
     var passwordResult = new PasswordHasher<string>().VerifyHashedPassword(id, hash, request.Password);
     if (locked) { await transaction.RollbackAsync(ct); return Results.Unauthorized(); }
     if (passwordResult == PasswordVerificationResult.Failed) {
         await using var failure = new SqlCommand("UPDATE dbo.admin_users SET failed_attempts=CASE WHEN locked_until IS NOT NULL AND locked_until <= SYSUTCDATETIME() THEN 1 ELSE failed_attempts+1 END, locked_until=CASE WHEN (CASE WHEN locked_until IS NOT NULL AND locked_until <= SYSUTCDATETIME() THEN 1 ELSE failed_attempts+1 END)>=5 THEN DATEADD(minute,15,SYSUTCDATETIME()) ELSE NULL END WHERE id=@id", connection, transaction); failure.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = Guid.Parse(id); await failure.ExecuteNonQueryAsync(ct); await transaction.CommitAsync(ct); return Results.Unauthorized();
     }
-    if (!mfaConfirmed || protectedSecret is null) { await transaction.RollbackAsync(ct); return Results.Unauthorized(); }
-    long? acceptedCounter;
-    try { var secret = secrets.Unprotect(Guid.Parse(id), protectedSecret); try { acceptedCounter = Totp.Verify(secret, request.Code, DateTimeOffset.UtcNow, lastCounter); } finally { CryptographicOperations.ZeroMemory(secret); } }
-    catch (CryptographicException) { await transaction.RollbackAsync(ct); return Results.Unauthorized(); }
-    if (acceptedCounter is null) {
-        await using var failure = new SqlCommand("UPDATE dbo.admin_users SET failed_attempts=CASE WHEN locked_until IS NOT NULL AND locked_until <= SYSUTCDATETIME() THEN 1 ELSE failed_attempts+1 END, locked_until=CASE WHEN (CASE WHEN locked_until IS NOT NULL AND locked_until <= SYSUTCDATETIME() THEN 1 ELSE failed_attempts+1 END)>=5 THEN DATEADD(minute,15,SYSUTCDATETIME()) ELSE NULL END WHERE id=@id", connection, transaction); failure.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = Guid.Parse(id); await failure.ExecuteNonQueryAsync(ct); await transaction.CommitAsync(ct); return Results.Unauthorized();
-    }
-    await using (var reset = new SqlCommand("UPDATE dbo.admin_users SET failed_attempts=0,locked_until=NULL,mfa_last_counter=@counter,password_hash=COALESCE(@rehash,password_hash) WHERE id=@id", connection, transaction)) { reset.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = Guid.Parse(id); reset.Parameters.Add("@counter", SqlDbType.BigInt).Value = acceptedCounter.Value; reset.Parameters.Add("@rehash", SqlDbType.NVarChar, 1024).Value = passwordResult == PasswordVerificationResult.SuccessRehashNeeded ? new PasswordHasher<string>().HashPassword(id, request.Password) : DBNull.Value; await reset.ExecuteNonQueryAsync(ct); }
+    await using (var reset = new SqlCommand("UPDATE dbo.admin_users SET failed_attempts=0,locked_until=NULL,password_hash=COALESCE(@rehash,password_hash) WHERE id=@id", connection, transaction)) { reset.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = Guid.Parse(id); reset.Parameters.Add("@rehash", SqlDbType.NVarChar, 1024).Value = passwordResult == PasswordVerificationResult.SuccessRehashNeeded ? new PasswordHasher<string>().HashPassword(id, request.Password) : DBNull.Value; await reset.ExecuteNonQueryAsync(ct); }
     await transaction.CommitAsync(ct);
     var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier,id), new Claim("session_version",version.ToString(System.Globalization.CultureInfo.InvariantCulture)), new Claim(ClaimTypes.Role,"Admin")], CookieAuthenticationDefaults.AuthenticationScheme));
     await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal); return Results.NoContent();
@@ -248,12 +241,13 @@ app.MapPut("/api/admin/media/{id:guid}/status", async (Guid id, MediaStatusReque
     command.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = id; command.Parameters.Add("@status", SqlDbType.VarChar, 16).Value = item.Status;
     return await command.ExecuteNonQueryAsync(ct) == 1 ? Results.NoContent() : Results.NotFound();
 }).RequireAuthorization(policy => policy.RequireRole("Admin"));
+app.MapAdminContentEndpoints();
 
 // Only predefined SQL statements are exposed; caller input is never used as SQL identifiers.
 var queries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
 {
     ["skills"] = "SELECT id,name,description,is_learning FROM dbo.skills WHERE status='published' ORDER BY display_order",
-    ["achievements"] = "SELECT id,title,description FROM dbo.achievements WHERE status='published' ORDER BY display_order",
+    ["achievements"] = "SELECT a.id,a.title,a.description,CASE WHEN m.status='published' AND m.mime_type IN ('image/jpeg','image/png','image/webp') THEN a.media_id ELSE NULL END AS media_id,m.alt_text AS media_alt FROM dbo.achievements a LEFT JOIN dbo.media_assets m ON m.id=a.media_id WHERE a.status='published' ORDER BY a.display_order",
     ["experiences"] = "SELECT id,title,organisation,description FROM dbo.experiences WHERE status='published' ORDER BY display_order",
     ["education"] = "SELECT id,qualification,institution,description FROM dbo.education WHERE status='published' ORDER BY display_order",
     ["services"] = "SELECT id,title,description FROM dbo.services WHERE status='published' ORDER BY display_order",
@@ -376,7 +370,7 @@ app.MapFallback(async (HttpContext context, IConfiguration config, CancellationT
 });
 app.Run();
 record ContactRequest(string Name, string Email, string Description, string Token, string? Service, string? Budget, DateOnly? Deadline);
-record LoginRequest(string Email, string Password, string? Code);
+record LoginRequest(string Email, string Password);
 record SkillRequest(string Name, string? Description, bool IsLearning, string Status, int DisplayOrder);
 record MediaStatusRequest(string Status);
 record PortraitRequest(Guid? MediaId, string? Alt, bool Visible, int PositionX, int PositionY, string Layout);
