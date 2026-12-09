@@ -1,0 +1,2 @@
+import { defineConfig, devices } from '@playwright/test';
+export default defineConfig({ testDir: './e2e', use: { baseURL: 'http://localhost:4173', channel: 'chrome' }, webServer: { command: 'npm run dev -- --host 127.0.0.1 --port 4173', url: 'http://localhost:4173', reuseExistingServer: !process.env.CI, env: { VITE_USE_PORTRAIT_FIXTURE: 'true' } }, projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }, { name: 'mobile', use: { ...devices['Pixel 7'] } }] });

@@ -1,0 +1,2 @@
+export interface Profile { full_name: string; brand_name: string; headline: string | null; tagline: string | null; bio: string | null; availability: string | null; portrait_media_id: string | null; portrait_alt: string | null; portrait_visible: boolean; portrait_position_x: number; portrait_position_y: number; portrait_layout: 'editorial' | 'framed'; portrait_preview_url?: string }
+export interface HomeData { profile: Profile | null; sections: { section_key: string; title: string | null; description: string | null; display_order: number }[] }

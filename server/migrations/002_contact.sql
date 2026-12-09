@@ -1,0 +1,1 @@
+CREATE TABLE dbo.contact_messages (id uniqueidentifier NOT NULL PRIMARY KEY DEFAULT NEWID(), name nvarchar(120) NOT NULL, email nvarchar(254) NOT NULL, service nvarchar(200) NULL, description nvarchar(max) NOT NULL CHECK (LEN(description) <= 5000), budget nvarchar(100) NULL, deadline date NULL, created_at datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
