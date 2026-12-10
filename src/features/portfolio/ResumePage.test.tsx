@@ -1,21 +1,67 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, test, vi } from 'vitest';
 import ResumePage from './ResumePage';
-import { resumeAvailability } from './resumeService';
+import { buildResume, type ResumeData } from './resumeBuilderService';
+import { downloadResumePdf } from './resumePdfService';
 
-vi.mock('./resumeService', () => ({ resumeAvailability: vi.fn(), resumeDownloadUrl: '/api/resume/download' }));
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
-test('offers a download only when a published résumé exists', async () => {
-  vi.mocked(resumeAvailability).mockResolvedValue(true);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><ResumePage /></QueryClientProvider>);
-  expect(await screen.findByRole('link', { name: 'Download résumé' })).toHaveAttribute('href', '/api/resume/download');
+vi.mock('./resumeBuilderService', () => ({ buildResume: vi.fn() }));
+vi.mock('./resumePdfService', () => ({ downloadResumePdf: vi.fn() }));
+
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
 });
-test('shows an unavailable message when no résumé exists', async () => {
-  vi.mocked(resumeAvailability).mockResolvedValue(false);
+
+const sampleData = (headline: string): ResumeData => ({
+  profile: {
+    full_name: 'Test Person',
+    brand_name: 'Test',
+    headline,
+    bio: 'Published summary',
+    tagline: null,
+    availability: null,
+    portrait_media_id: null,
+    portrait_alt: null,
+    portrait_visible: false,
+    portrait_position_x: 50,
+    portrait_position_y: 50,
+    portrait_layout: 'editorial',
+  },
+  skills: [{ id: 'skill', name: 'TypeScript', category: 'Languages' }],
+  experience: [],
+  education: [],
+  achievements: [],
+  projects: [],
+  relations: { technologies: {}, features: {}, media: {} },
+  contact: undefined,
+  social: [],
+});
+
+test('builds a résumé from current API data and triggers direct PDF download with refreshed content', async () => {
+  const initial = sampleData('Initial Developer');
+  const updated = sampleData('Updated Staff Engineer');
+  vi.mocked(buildResume).mockResolvedValueOnce(initial).mockResolvedValueOnce(updated);
+  vi.mocked(downloadResumePdf).mockResolvedValue('test-person-resume.pdf');
+
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><ResumePage /></QueryClientProvider>);
-  expect(await screen.findByText('No résumé is currently available.')).toBeInTheDocument();
-  expect(screen.queryByRole('link', { name: 'Download résumé' })).not.toBeInTheDocument();
+
+  expect(await screen.findByRole('article', { name: 'Generated résumé' })).toBeInTheDocument();
+  expect(screen.getByText('Test Person')).toBeInTheDocument();
+  expect(screen.getByText('TypeScript')).toBeInTheDocument();
+
+  const downloadButton = screen.getByRole('button', { name: 'Download PDF' });
+  expect(downloadButton).toBeEnabled();
+  fireEvent.click(downloadButton);
+
+  await waitFor(() => expect(downloadResumePdf).toHaveBeenCalledWith(updated));
+});
+
+test('does not invent a résumé when the API fails', async () => {
+  vi.mocked(buildResume).mockRejectedValue(new Error('offline'));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><ResumePage /></QueryClientProvider>);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load');
+  expect(screen.queryByRole('article')).not.toBeInTheDocument();
 });

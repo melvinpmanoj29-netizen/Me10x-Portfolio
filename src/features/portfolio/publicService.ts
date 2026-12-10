@@ -1,4 +1,4 @@
-export interface PublicItem { id: string; title?: string; name?: string; description?: string | null; organisation?: string; institution?: string; qualification?: string; is_learning?: boolean; media_id?: string | null; media_alt?: string | null; }
+export interface PublicItem { id: string; category?: string | null; issuer?: string | null; kind?: string | null; earned_date?: string | null; expiration_date?: string | null; credential_id?: string | null; verification_url?: string | null; detail?: string | null; outcomes?: string | null; associated_skills?: string | null; pdf_id?: string | null; title?: string; name?: string; description?: string | null; organisation?: string; institution?: string; qualification?: string; is_learning?: boolean; media_id?: string | null; media_alt?: string | null; }
 export async function getPublicItems(table: 'skills' | 'achievements' | 'experiences' | 'education' | 'services'): Promise<PublicItem[]> {
   const response = await fetch(`${import.meta.env.VITE_API_BASE_URL ?? ''}/api/content/${table}`);
   if (!response.ok) throw new Error('Portfolio content is unavailable');

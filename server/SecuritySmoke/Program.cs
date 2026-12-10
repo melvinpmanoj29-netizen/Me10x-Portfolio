@@ -1,6 +1,7 @@
 using System.Text;
 using Portfolio.Api.Security;
 using Microsoft.AspNetCore.DataProtection;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -59,3 +60,28 @@ finally
     var resolved = Path.GetFullPath(temporary); var tempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
     if (string.Equals(Path.GetDirectoryName(resolved)?.TrimEnd(Path.DirectorySeparatorChar), tempRoot, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(resolved).StartsWith("me10x-keyring-test-", StringComparison.Ordinal)) Directory.Delete(resolved, recursive: true);
 }
+var validPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+if (!MediaValidation.IsValid(validPng,"image/png","test.png")) throw new Exception("Valid PNG rejected");
+if (MediaValidation.IsValid(validPng[..^5],"image/png","test.png")) throw new Exception("Truncated PNG accepted");
+var corruptPng=(byte[])validPng.Clone();corruptPng[35]^=1;
+if (MediaValidation.IsValid(corruptPng,"image/png","test.png")) throw new Exception("Corrupt PNG accepted");
+if (MediaValidation.IsValid(validPng,"image/png","test.pdf")) throw new Exception("Mismatched extension accepted");
+var activePdf=System.Text.Encoding.ASCII.GetBytes("%PDF-1.4\n1 0 obj<</Type/Catalog/OpenAction 2 0 R>>endobj\n%%EOF");
+if (MediaValidation.IsValid(activePdf,"application/pdf","test.pdf")) throw new Exception("Active PDF accepted");
+Console.WriteLine("Upload structure, CRC, truncation, extension and active PDF checks passed.");
+foreach (var path in new[] { "/admin", "/Admin", "/ADMIN/login", "//admin", "/%61dmin", "/%2561dmin", "/projects/../admin" })
+    if (!AdminAccessControl.IsAdminShellPath(AdminAccessControl.NormalizePath(path))) throw new Exception($"Admin shell path missed: {path}");
+foreach (var path in new[] { "/api/admin", "/API/Admin/skills", "/api/admin/manage/categories", "/projects/../api/admin/profile" })
+    if (!AdminAccessControl.IsAdminApiPath(AdminAccessControl.NormalizePath(path))) throw new Exception($"Admin API path missed: {path}");
+foreach (var path in new[] { "/", "/projects", "/api/content/projects", "/administrators", "/api/administrators" })
+{
+    var normalized = AdminAccessControl.NormalizePath(path);
+    if (AdminAccessControl.IsAdminShellPath(normalized) || AdminAccessControl.IsAdminApiPath(normalized))
+        throw new Exception($"Public path misclassified as admin: {path}");
+}
+var unauthenticatedAdminClaim = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, "Admin")]));
+var nonAdminPrincipal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()), new Claim(ClaimTypes.Role, "Viewer")], "Cookies"));
+var adminPrincipal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()), new Claim(ClaimTypes.Role, "Admin")], "Cookies"));
+if (AdminAccessControl.IsAdminPrincipal(null) || AdminAccessControl.IsAdminPrincipal(unauthenticatedAdminClaim) || AdminAccessControl.IsAdminPrincipal(nonAdminPrincipal) || !AdminAccessControl.IsAdminPrincipal(adminPrincipal))
+    throw new Exception("Admin principal role enforcement failed");
+Console.WriteLine("Admin access-control path canonicalization and role enforcement checks passed.");

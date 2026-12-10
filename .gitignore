@@ -25,3 +25,6 @@ secrets.json
 Thumbs.db
 blob-report/
 playwright/.cache/
+artifacts/
+mephoto.png
+mypic2.jpeg

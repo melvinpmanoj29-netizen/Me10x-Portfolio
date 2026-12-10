@@ -68,8 +68,6 @@ export async function deleteMedia(id: string) { await sendJson(`/api/admin/media
 
 export async function portraitSettings() { return (await request('/api/admin/profile/portrait')).json() as Promise<PortraitSettings>; }
 export async function savePortrait(settings: PortraitSettings) { await sendJson('/api/admin/profile/portrait', 'PUT', settings); }
-export async function resumeSettings() { return (await request('/api/admin/profile/resume')).json() as Promise<{ mediaId: string | null }>; }
-export async function saveResume(mediaId: string | null) { await sendJson('/api/admin/profile/resume', 'PUT', { mediaId }); }
 
 export async function adminProjects() { return (await request('/api/admin/projects')).json() as Promise<AdminProject[]>; }
 export async function adminProject(id: string) { return (await request(`/api/admin/projects/${encodeURIComponent(id)}`)).json() as Promise<AdminProjectDetail>; }

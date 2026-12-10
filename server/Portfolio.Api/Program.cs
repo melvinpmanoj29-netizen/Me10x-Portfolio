@@ -34,14 +34,16 @@ else if (!string.IsNullOrWhiteSpace(builder.Configuration["Security:KeyRingDirec
 builder.Services.AddSingleton<MfaSecrets>();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options => { options.Cookie.HttpOnly = true; options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always; options.Cookie.SameSite = SameSiteMode.Strict; options.ExpireTimeSpan = TimeSpan.FromHours(1); options.SlidingExpiration = false; options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = 401; return Task.CompletedTask; }; options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = 403; return Task.CompletedTask; }; options.Events.OnValidatePrincipal = async context => {
     var id = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier); var version = context.Principal?.FindFirstValue("session_version"); var cs = context.HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetConnectionString("Portfolio");
-    if (!Guid.TryParse(id, out var userId) || !int.TryParse(version, out var sessionVersion) || string.IsNullOrWhiteSpace(cs)) { context.RejectPrincipal(); return; }
+    if (!AdminAccessControl.IsAdminPrincipal(context.Principal) || !Guid.TryParse(id, out var userId) || !int.TryParse(version, out var sessionVersion) || string.IsNullOrWhiteSpace(cs)) { context.RejectPrincipal(); return; }
     try { await using var db = new SqlConnection(cs); await db.OpenAsync(context.HttpContext.RequestAborted); await using var command = new SqlCommand("SELECT COUNT(*) FROM dbo.admin_users WHERE id=@id AND enabled=1 AND session_version=@version", db); command.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = userId; command.Parameters.Add("@version", SqlDbType.Int).Value = sessionVersion; if (Convert.ToInt32(await command.ExecuteScalarAsync(context.HttpContext.RequestAborted)) != 1) context.RejectPrincipal(); } catch (SqlException) { context.RejectPrincipal(); }
 }; });
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy(AdminAccessControl.AdminPolicyName, policy => policy.RequireAuthenticatedUser().RequireRole(AdminAccessControl.AdminRole));
 builder.Services.AddAntiforgery(options => { options.HeaderName = "X-CSRF-TOKEN"; options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always; options.Cookie.SameSite = SameSiteMode.Strict; });
 builder.Services.AddRateLimiter(options => {
     // Use only the connection address; forwarded headers require explicit trusted-proxy configuration.
     static string ClientKey(HttpContext context) => context.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? "unknown";
+    options.AddPolicy("contact-challenge", context => RateLimitPartition.GetFixedWindowLimiter(ClientKey(context), _ => new FixedWindowRateLimiterOptions { PermitLimit = 120, Window = TimeSpan.FromHours(1), QueueLimit = 0 }));
     options.AddPolicy("contact", context => RateLimitPartition.GetFixedWindowLimiter(ClientKey(context), _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromHours(1), QueueLimit = 0 }));
     options.AddPolicy("login", context => RateLimitPartition.GetFixedWindowLimiter(ClientKey(context), _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(15), QueueLimit = 0 }));
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -59,6 +61,33 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();
+app.Use(async (context, next) =>
+{
+    var normalizedPath = AdminAccessControl.NormalizePath(context.Request.Path.Value);
+    if (AdminAccessControl.IsAdminApiPath(normalizedPath))
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (context.User.Identity?.IsAuthenticated != true)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+        if (!AdminAccessControl.IsAdminPrincipal(context.User))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+    }
+    else if (AdminAccessControl.IsAdminShellPath(normalizedPath) && !AdminAccessControl.IsAdminPrincipal(context.User))
+    {
+        context.Response.Headers["X-Robots-Tag"] = "noindex, nofollow";
+        context.Response.Headers.CacheControl = "no-store";
+        var notFound = await PublicSeoPages.NotFoundAsync(context, app.Configuration, context.RequestAborted);
+        await notFound.ExecuteAsync(context);
+        return;
+    }
+    await next(context);
+});
 
 app.MapGet("/api/auth/csrf", (HttpContext context, Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery) => Results.Ok(new { token = antiforgery.GetAndStoreTokens(context).RequestToken }));
 app.MapPost("/api/auth/login", async (LoginRequest request, HttpContext context, IConfiguration config, Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery, CancellationToken ct) =>
@@ -88,7 +117,11 @@ app.MapPost("/api/auth/login", async (LoginRequest request, HttpContext context,
     var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier,id), new Claim("session_version",version.ToString(System.Globalization.CultureInfo.InvariantCulture)), new Claim(ClaimTypes.Role,"Admin")], CookieAuthenticationDefaults.AuthenticationScheme));
     await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal); return Results.NoContent();
 }).RequireRateLimiting("login");
-app.MapGet("/api/auth/session", (ClaimsPrincipal user) => Results.Ok(new { authenticated = user.Identity?.IsAuthenticated == true })).RequireAuthorization();
+app.MapGet("/api/auth/session", (HttpContext context, ClaimsPrincipal user) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.Ok(new { authenticated = user.Identity?.IsAuthenticated == true && user.IsInRole("Admin") });
+}).RequireAuthorization(policy => policy.RequireRole("Admin"));
 app.MapPost("/api/auth/logout", async (HttpContext context, IConfiguration config, Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery, CancellationToken ct) =>
 {
     try { await antiforgery.ValidateRequestAsync(context); } catch (Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException) { return Results.BadRequest(); }
@@ -98,7 +131,7 @@ app.MapPost("/api/auth/logout", async (HttpContext context, IConfiguration confi
     await using var command = new SqlCommand("UPDATE dbo.admin_users SET session_version=session_version+1 WHERE id=@id AND enabled=1", db); command.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = adminId;
     if (await command.ExecuteNonQueryAsync(ct) != 1) return Results.Unauthorized();
     await context.SignOutAsync(); return Results.NoContent();
-}).RequireAuthorization();
+}).RequireAuthorization(AdminAccessControl.AdminPolicyName);
 
 app.MapGet("/api/admin/profile/portrait", async (IConfiguration config, CancellationToken ct) =>
 {
@@ -215,6 +248,7 @@ app.MapPost("/api/admin/media", async (HttpContext context, IConfiguration confi
     var type = MediaSignatures.Identify(bytes);
     if (type is null) return Results.BadRequest();
     var name = Path.GetFileName(file.FileName); if (string.IsNullOrWhiteSpace(name) || name.Length > 255) return Results.BadRequest();
+    if (!MediaValidation.IsValid(bytes,type,name)) return Results.BadRequest(new { error="Invalid or unsupported file structure or filename extension." });
     var alt = form["altText"].ToString(); if (alt.Length > 500) return Results.BadRequest();
     var cs = config.GetConnectionString("Portfolio"); if (string.IsNullOrWhiteSpace(cs)) return Results.StatusCode(503);
     var id = Guid.NewGuid(); await using var db = new SqlConnection(cs); await db.OpenAsync(ct);
@@ -242,18 +276,21 @@ app.MapPut("/api/admin/media/{id:guid}/status", async (Guid id, MediaStatusReque
     return await command.ExecuteNonQueryAsync(ct) == 1 ? Results.NoContent() : Results.NotFound();
 }).RequireAuthorization(policy => policy.RequireRole("Admin"));
 app.MapAdminContentEndpoints();
+app.MapManagedContent();
 
 // Only predefined SQL statements are exposed; caller input is never used as SQL identifiers.
 var queries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
 {
-    ["skills"] = "SELECT id,name,description,is_learning FROM dbo.skills WHERE status='published' ORDER BY display_order",
-    ["achievements"] = "SELECT a.id,a.title,a.description,CASE WHEN m.status='published' AND m.mime_type IN ('image/jpeg','image/png','image/webp') THEN a.media_id ELSE NULL END AS media_id,m.alt_text AS media_alt FROM dbo.achievements a LEFT JOIN dbo.media_assets m ON m.id=a.media_id WHERE a.status='published' ORDER BY a.display_order",
+    ["contact"] = "SELECT heading,description,CASE WHEN email_visible=1 THEN email END AS email,CASE WHEN phone_visible=1 THEN phone END AS phone,CASE WHEN whatsapp_visible=1 THEN whatsapp END AS whatsapp,CASE WHEN location_visible=1 THEN location END AS location,availability FROM dbo.contact_settings",
+    ["social"] = "SELECT id,platform,label,url,username,icon,show_footer FROM dbo.social_links WHERE status='published' ORDER BY display_order,label",
+    ["skills"] = "SELECT s.id,s.name,s.description,s.is_learning,c.name AS category FROM dbo.skills s LEFT JOIN dbo.skill_categories c ON c.id=s.category_id WHERE s.status='published' AND (s.category_id IS NULL OR c.status='published') ORDER BY c.display_order,s.display_order,s.name",
+    ["achievements"] = "SELECT a.id,a.title,a.description,a.issuer,a.kind,a.earned_date,a.expiration_date,a.credential_id,a.verification_url,a.detail,a.outcomes,a.associated_skills,a.featured,CASE WHEN pdf.status='published' THEN a.pdf_id END AS pdf_id,CASE WHEN m.status='published' AND m.mime_type IN ('image/jpeg','image/png','image/webp') THEN a.media_id ELSE NULL END AS media_id,m.alt_text AS media_alt FROM dbo.achievements a LEFT JOIN dbo.media_assets pdf ON pdf.id=a.pdf_id LEFT JOIN dbo.media_assets m ON m.id=a.media_id WHERE a.status='published' ORDER BY a.display_order",
     ["experiences"] = "SELECT id,title,organisation,description FROM dbo.experiences WHERE status='published' ORDER BY display_order",
     ["education"] = "SELECT id,qualification,institution,description FROM dbo.education WHERE status='published' ORDER BY display_order",
-    ["services"] = "SELECT id,title,description FROM dbo.services WHERE status='published' ORDER BY display_order",
+    ["services"] = "SELECT s.id,s.title,s.description,CASE WHEN m.status='published' THEN s.media_id END AS media_id,CASE WHEN m.status='published' THEN m.alt_text END AS media_alt FROM dbo.services s LEFT JOIN dbo.media_assets m ON m.id=s.media_id WHERE s.status='published' ORDER BY s.display_order",
     ["profile"] = "SELECT p.full_name,p.brand_name,p.headline,p.tagline,p.bio,p.availability,CASE WHEN p.portrait_visible=1 AND m.status='published' AND m.mime_type IN ('image/jpeg','image/png','image/webp') THEN p.portrait_media_id ELSE NULL END AS portrait_media_id,p.portrait_alt,p.portrait_visible,p.portrait_position_x,p.portrait_position_y,p.portrait_layout FROM dbo.public_profile p LEFT JOIN dbo.media_assets m ON m.id=p.portrait_media_id WHERE p.status='published'",
     ["sections"] = "SELECT section_key,title,description,display_order FROM dbo.site_sections WHERE enabled=1 ORDER BY display_order",
-    ["projects"] = "SELECT id,title,slug,short_description,overview,problem_statement,solution,contributions,architecture,challenges,lessons_learned,project_type,project_state,repository_url,live_demo_url,seo_title,seo_description,status,featured,display_order FROM dbo.projects WHERE status='published' AND deleted_at IS NULL ORDER BY display_order",
+    ["projects"] = "SELECT CASE WHEN cover.status='published' THEN p.cover_id END AS cover_id,CASE WHEN cover.status='published' THEN cover.alt_text END AS cover_alt,p.id,title,slug,short_description,overview,problem_statement,solution,contributions,architecture,challenges,lessons_learned,project_type,project_state,repository_url,live_demo_url,seo_title,seo_description,p.status,featured,display_order FROM dbo.projects p LEFT JOIN dbo.media_assets cover ON cover.id=p.cover_id WHERE p.status='published' AND deleted_at IS NULL ORDER BY display_order",
     ["project-features"] = "SELECT f.project_id,f.content FROM dbo.project_features f JOIN dbo.projects p ON p.id=f.project_id WHERE p.status='published' AND p.deleted_at IS NULL ORDER BY f.display_order",
     ["project-technologies"] = "SELECT t.project_id,t.name FROM dbo.project_technologies t JOIN dbo.projects p ON p.id=t.project_id WHERE p.status='published' AND p.deleted_at IS NULL ORDER BY t.name",
     ["project-media"] = "SELECT pm.project_id,pm.media_id,m.alt_text FROM dbo.project_media pm JOIN dbo.projects p ON p.id=pm.project_id JOIN dbo.media_assets m ON m.id=pm.media_id WHERE p.status='published' AND p.deleted_at IS NULL AND m.status='published' AND m.mime_type IN ('image/jpeg','image/png','image/webp') AND LEN(LTRIM(RTRIM(COALESCE(m.alt_text,''))))>0 ORDER BY pm.display_order,pm.media_id",
@@ -309,12 +346,18 @@ app.MapGet("/robots.txt", (IConfiguration config) =>
     if (Uri.TryCreate(config["Site:PublicUrl"], UriKind.Absolute, out var site) && site.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(site.UserInfo) && site.AbsolutePath == "/" && string.IsNullOrEmpty(site.Query) && string.IsNullOrEmpty(site.Fragment)) robots += "Sitemap: " + site.GetLeftPart(UriPartial.Authority) + "/sitemap.xml\n";
     return Results.Text(robots, "text/plain; charset=utf-8");
 });
-app.MapGet("/admin/{**path}", async (HttpContext context, IConfiguration config, CancellationToken ct) =>
+static async Task<IResult> ServeAdminShellAsync(HttpContext context, IConfiguration config, CancellationToken ct)
 {
-    var templatePath = config["Frontend:IndexPath"]; if (string.IsNullOrWhiteSpace(templatePath) || !File.Exists(templatePath)) return Results.StatusCode(503);
-    context.Response.Headers["X-Robots-Tag"] = "noindex, nofollow"; context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers["X-Robots-Tag"] = "noindex, nofollow";
+    context.Response.Headers.CacheControl = "no-store";
+    if (!AdminAccessControl.IsAdminPrincipal(context.User))
+        return await PublicSeoPages.NotFoundAsync(context, config, ct);
+    var templatePath = config["Frontend:IndexPath"];
+    if (string.IsNullOrWhiteSpace(templatePath) || !File.Exists(templatePath)) return Results.StatusCode(503);
     return Results.Content(await File.ReadAllTextAsync(templatePath, ct), "text/html; charset=utf-8");
-});
+}
+app.MapGet("/admin", ServeAdminShellAsync);
+app.MapGet("/admin/{**path}", ServeAdminShellAsync);
 app.MapGet("/", (IConfiguration config, CancellationToken ct) => PublicSeoPages.RenderAsync("home", config, ct));
 app.MapGet("/projects", (IConfiguration config, CancellationToken ct) => PublicSeoPages.RenderAsync("projects", config, ct));
 app.MapGet("/achievements", (IConfiguration config, CancellationToken ct) => PublicSeoPages.RenderAsync("achievements", config, ct));
@@ -336,6 +379,15 @@ app.MapGet("/projects/{slug}", async (string slug, HttpContext context, IConfigu
     var html = template[..first] + head + template[(last + end.Length)..]; html = html.Replace("<!--seo-content-->", $"<main><h1>{encode.Encode(name)}</h1><p>{encode.Encode(summary)}</p><p>{encode.Encode(overview)}</p></main>", StringComparison.Ordinal);
     return Results.Content(html, "text/html; charset=utf-8");
 });
+app.MapGet("/api/social/icon", async (string? platform, string? url, HttpContext context, IHttpClientFactory clients, CancellationToken ct) =>
+{
+    var icon = await SocialIcons.FetchOrGetAsync(platform, url, clients, ct);
+    if (icon is null) return Results.NotFound();
+    context.Response.Headers.XContentTypeOptions = "nosniff";
+    context.Response.Headers.ContentSecurityPolicy = "sandbox";
+    context.Response.Headers.CacheControl = "public, max-age=86400";
+    return Results.Bytes(icon.Bytes, icon.ContentType);
+});
 app.MapGet("/api/media/{id:guid}", async (Guid id, HttpContext context, IConfiguration config, CancellationToken ct) =>
 {
     var connectionString = config.GetConnectionString("Portfolio");
@@ -349,19 +401,37 @@ app.MapGet("/api/media/{id:guid}", async (Guid id, HttpContext context, IConfigu
     var mime = reader.GetString(0);
     return Results.File((byte[])reader["content"], mime, fileDownloadName: mime == "application/pdf" ? "document.pdf" : null, enableRangeProcessing: false);
 });
-app.MapPost("/api/contact", async (ContactRequest request, IConfiguration config, IHttpClientFactory clients, CancellationToken ct) =>
+app.MapGet("/api/contact/challenge", async (HttpContext context,IConfiguration config,CancellationToken ct) => {
+    var local=app.Environment.IsDevelopment() && context.Connection.RemoteIpAddress is {} ip && System.Net.IPAddress.IsLoopback(ip);
+    if(!local)return Results.Ok(new {local=false});
+    await using var db=new SqlConnection(config.GetConnectionString("Portfolio"));await db.OpenAsync(ct);
+    var id=Guid.NewGuid();await using var cmd=new SqlCommand("DELETE dbo.contact_challenges WHERE created_at<DATEADD(minute,-15,SYSUTCDATETIME()); INSERT dbo.contact_challenges(id) VALUES(@id)",db);cmd.Parameters.AddWithValue("@id",id);await cmd.ExecuteNonQueryAsync(ct);
+    context.Response.Headers.CacheControl="no-store";return Results.Ok(new {local=true,token=id.ToString()});
+}).RequireRateLimiting("contact-challenge");
+app.MapPost("/api/contact", async (ContactRequest request, HttpContext context, IConfiguration config, IHttpClientFactory clients, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 120 || string.IsNullOrWhiteSpace(request.Email) || request.Email.Length > 254 || !new EmailAddressAttribute().IsValid(request.Email) || string.IsNullOrWhiteSpace(request.Description) || request.Description.Trim().Length < 10 || request.Description.Length > 5000 || request.Service?.Length > 200 || request.Budget?.Length > 100 || string.IsNullOrWhiteSpace(request.Token) || request.Token.Length > 2048) return Results.BadRequest();
-    var secret = config["Turnstile:Secret"]; var expectedHost = config["Turnstile:Hostname"]; var connectionString = config.GetConnectionString("Portfolio");
+    if(!string.IsNullOrEmpty(request.Website))return Results.BadRequest();
+    var connectionString=config.GetConnectionString("Portfolio");if(string.IsNullOrWhiteSpace(connectionString))return Results.StatusCode(503);
+    var local=app.Environment.IsDevelopment() && context.Connection.RemoteIpAddress is {} ip && System.Net.IPAddress.IsLoopback(ip);
+    if(!local) {
+    var secret = config["Turnstile:Secret"]; var expectedHost = config["Turnstile:Hostname"];
     if (string.IsNullOrWhiteSpace(secret) || string.IsNullOrWhiteSpace(expectedHost) || string.IsNullOrWhiteSpace(connectionString)) return Results.StatusCode(503);
     using var response = await clients.CreateClient().PostAsync("https://challenges.cloudflare.com/turnstile/v0/siteverify", new FormUrlEncodedContent(new Dictionary<string, string> { ["secret"] = secret, ["response"] = request.Token }), ct);
     if (!response.IsSuccessStatusCode) return Results.BadRequest();
     using var verification = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
     if (!verification.RootElement.TryGetProperty("success", out var success) || !success.GetBoolean() || !verification.RootElement.TryGetProperty("hostname", out var hostname) || !string.Equals(hostname.GetString(), expectedHost, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest();
+    }
     await using var connection = new SqlConnection(connectionString); await connection.OpenAsync(ct);
-    await using var command = new SqlCommand("INSERT INTO dbo.contact_messages (name,email,service,description,budget,deadline) VALUES (@name,@email,@service,@description,@budget,@deadline)", connection);
+    await using var transaction=(SqlTransaction)await connection.BeginTransactionAsync(ct);
+    if(local) {
+        if(!Guid.TryParse(request.Token,out var challenge))return Results.BadRequest();
+        await using var consume=new SqlCommand("DELETE dbo.contact_challenges WHERE id=@id AND created_at<=DATEADD(second,-2,SYSUTCDATETIME()) AND created_at>=DATEADD(minute,-15,SYSUTCDATETIME())",connection,transaction);consume.Parameters.AddWithValue("@id",challenge);
+        if(await consume.ExecuteNonQueryAsync(ct)!=1)return Results.BadRequest();
+    }
+    await using var command = new SqlCommand("INSERT INTO dbo.contact_messages (name,email,service,description,budget,deadline) VALUES (@name,@email,@service,@description,@budget,@deadline)", connection,transaction);
     command.Parameters.Add("@name", SqlDbType.NVarChar, 120).Value = request.Name.Trim(); command.Parameters.Add("@email", SqlDbType.NVarChar, 254).Value = request.Email.Trim(); command.Parameters.Add("@service", SqlDbType.NVarChar, 200).Value = (object?)request.Service ?? DBNull.Value; command.Parameters.Add("@description", SqlDbType.NVarChar, -1).Value = request.Description.Trim(); command.Parameters.Add("@budget", SqlDbType.NVarChar, 100).Value = (object?)request.Budget ?? DBNull.Value; command.Parameters.Add("@deadline", SqlDbType.Date).Value = (object?)request.Deadline ?? DBNull.Value;
-    await command.ExecuteNonQueryAsync(ct); return Results.NoContent();
+    await command.ExecuteNonQueryAsync(ct); await transaction.CommitAsync(ct); return Results.NoContent();
 }).RequireRateLimiting("contact");
 app.MapFallback(async (HttpContext context, IConfiguration config, CancellationToken ct) =>
 {
@@ -369,7 +439,7 @@ app.MapFallback(async (HttpContext context, IConfiguration config, CancellationT
     return await PublicSeoPages.NotFoundAsync(context, config, ct);
 });
 app.Run();
-record ContactRequest(string Name, string Email, string Description, string Token, string? Service, string? Budget, DateOnly? Deadline);
+record ContactRequest(string Name, string Email, string Description, string Token, string? Service, string? Budget, DateOnly? Deadline, string? Website = null);
 record LoginRequest(string Email, string Password);
 record SkillRequest(string Name, string? Description, bool IsLearning, string Status, int DisplayOrder);
 record MediaStatusRequest(string Status);

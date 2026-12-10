@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { MediaPicker } from './MediaPicker';
 import { mediaItems, portraitSettings, savePortrait, type Media, type PortraitSettings } from './adminService';
 
 export function PortraitEditor() {
@@ -16,7 +17,7 @@ function PortraitForm({ initial, media }: { initial: PortraitSettings; media: Me
   const images = media.filter((item) => item.status === 'published' && ['image/jpeg', 'image/png', 'image/webp'].includes(item.mimeType));
   return <form className="contact-form" onSubmit={(event) => { event.preventDefault(); save.mutate(value); }}>
     <p>Upload and publish an image in Media before selecting it here.</p>
-    <label>Portrait image<select value={value.mediaId ?? ''} onChange={(event) => { const selected = images.find((item) => item.id === event.target.value); setValue({ ...value, mediaId: selected?.id ?? null, alt: selected?.altText ?? value.alt }); }}><option value="">No portrait — use monogram</option>{images.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+    <MediaPicker label="Portrait image" value={value.mediaId} publishedOnly onChange={id => { const selected = images.find(item => item.id === id); setValue({ ...value, mediaId: id, alt: selected?.altText ?? value.alt }); }} />
     <label>Alternative text<input value={value.alt ?? ''} onChange={(event) => setValue({ ...value, alt: event.target.value })} maxLength={500} required={value.mediaId !== null} /></label>
     <label className="cms-checkbox"><input type="checkbox" checked={value.visible} onChange={(event) => setValue({ ...value, visible: event.target.checked })} /> Show portrait</label>
     <label>Horizontal position ({value.positionX}%)<input type="range" min="0" max="100" value={value.positionX} onChange={(event) => setValue({ ...value, positionX: Number(event.target.value) })} /></label>

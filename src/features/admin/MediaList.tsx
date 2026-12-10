@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Award, FileText, Image as ImageIcon, MoreHorizontal, User } from 'lucide-react';
 import { useState } from 'react';
+import { previewUrl } from './mediaUrls';
 import { deleteMedia, mediaItems, updateMediaStatus, type Media } from './adminService';
 
 function formatLabel(mimeType: string) {
@@ -31,7 +32,6 @@ export function MediaList() {
     await Promise.all([
       client.invalidateQueries({ queryKey: ['admin-media'] }),
       client.invalidateQueries({ queryKey: ['admin-portrait'] }),
-      client.invalidateQueries({ queryKey: ['admin-resume'] }),
     ]);
   };
   const update = useMutation({
@@ -56,9 +56,9 @@ export function MediaList() {
           return (
             <article className="cms-media-card" key={item.id}>
               <div className="cms-media-card__preview">
-                {isImage && item.status === 'published' ? (
+                {isImage ? (
                   <img
-                    src={`${import.meta.env.VITE_API_BASE_URL ?? ''}/api/media/${encodeURIComponent(item.id)}`}
+                    src={previewUrl(item.id)}
                     alt={item.altText || item.name}
                     loading="lazy"
                   />
@@ -122,7 +122,7 @@ export function MediaList() {
           );
         })}
       </div>
-      {(update.isError || remove.isError) && <p role="alert">Unable to update media.</p>}
+      {(update.isError || remove.isError) && <p role="alert">Unable to update media. Files in use cannot be deleted; remove their content references first.</p>}
     </>
   );
 }

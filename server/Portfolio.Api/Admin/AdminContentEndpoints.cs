@@ -377,6 +377,10 @@ public static partial class AdminContentEndpoints
             var cs = config.GetConnectionString("Portfolio"); if (string.IsNullOrWhiteSpace(cs)) return Results.StatusCode(503);
             await using var db = new SqlConnection(cs); await db.OpenAsync(ct);
             await using var tx = (SqlTransaction)await db.BeginTransactionAsync(ct);
+            await using (var references = new SqlCommand("SELECT (SELECT COUNT(*) FROM dbo.public_profile WHERE portrait_media_id=@id OR resume_media_id=@id)+(SELECT COUNT(*) FROM dbo.project_media WHERE media_id=@id)+(SELECT COUNT(*) FROM dbo.achievements WHERE media_id=@id OR pdf_id=@id)+(SELECT COUNT(*) FROM dbo.skills WHERE media_id=@id)+(SELECT COUNT(*) FROM dbo.projects WHERE cover_id=@id)+(SELECT COUNT(*) FROM dbo.services WHERE media_id=@id)", db, tx)) {
+                references.Parameters.AddWithValue("@id",id);
+                if(Convert.ToInt32(await references.ExecuteScalarAsync(ct))>0) return Results.Conflict(new { error="This media is in use. Remove its content references before deleting it." });
+            }
             await using (var clearPortrait = new SqlCommand("UPDATE dbo.public_profile SET portrait_media_id=NULL,portrait_alt=NULL WHERE portrait_media_id=@id", db, tx))
             {
                 clearPortrait.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = id;

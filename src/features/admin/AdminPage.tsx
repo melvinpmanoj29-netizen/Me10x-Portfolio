@@ -2,18 +2,18 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CloudUpload, Database } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { clearAdminEntry } from '../auth/adminEntry';
 import {
-  achievements, adminProjects, createSkill, educationItems, experiences, logout, mediaItems, skills, upload,
+  achievements, adminProjects, educationItems, experiences, logout, mediaItems, skills, upload,
 } from './adminService';
-import { SkillEditor } from './SkillEditor';
+import { ManagedEditor } from './ManagedEditor';
 import { MediaList } from './MediaList';
 import { PortraitEditor } from './PortraitEditor';
-import { ResumeEditor } from './ResumeEditor';
 import { GalleryEditor } from './GalleryEditor';
 import { ProjectSeoEditor } from './ProjectSeoEditor';
 import { ProfileEditor } from './ProfileEditor';
 import { ProjectsEditor } from './ProjectsEditor';
-import { AchievementsEditor } from './AchievementsEditor';
+
 import { ExperienceEditor } from './ExperienceEditor';
 import { EducationEditor } from './EducationEditor';
 import './admin.css';
@@ -24,22 +24,22 @@ type SectionKey =
   | 'projects'
   | 'skills'
   | 'achievements'
-  | 'certificates'
   | 'experience'
-  | 'resume'
   | 'media'
-  | 'settings';
+  | 'settings' | 'contact' | 'social' | 'enquiries' | 'services';
 
 const navItems: { key: SectionKey; label: string }[] = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'profile', label: 'Profile' },
   { key: 'projects', label: 'Projects' },
   { key: 'skills', label: 'Skills' },
-  { key: 'achievements', label: 'Achievements' },
-  { key: 'certificates', label: 'Certificates' },
+  { key: 'achievements', label: 'Achievements & Certificates' },
   { key: 'experience', label: 'Experience & Education' },
-  { key: 'resume', label: 'Résumé' },
   { key: 'media', label: 'Media Library' },
+  { key: 'contact', label: 'Contact information' },
+  { key: 'social', label: 'Social links' },
+  { key: 'enquiries', label: 'Enquiries' },
+  { key: 'services', label: 'Services' },
   { key: 'settings', label: 'Settings' },
 ];
 
@@ -48,7 +48,6 @@ export default function AdminPage() {
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [active, setActive] = useState<SectionKey>('dashboard');
-  const [name, setName] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [alt, setAlt] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -59,14 +58,6 @@ export default function AdminPage() {
   const achievementList = useQuery({ queryKey: ['admin-achievements'], queryFn: achievements, retry: false });
   const experienceList = useQuery({ queryKey: ['admin-experiences'], queryFn: experiences, retry: false });
   const educationList = useQuery({ queryKey: ['admin-education'], queryFn: educationItems, retry: false });
-
-  const create = useMutation({
-    mutationFn: createSkill,
-    onSuccess: async () => {
-      setName('');
-      await client.invalidateQueries({ queryKey: ['admin-skills'] });
-    },
-  });
 
   const media = useMutation({
     mutationFn: ({ selected, description }: { selected: File; description: string }) => upload(selected, description),
@@ -81,8 +72,9 @@ export default function AdminPage() {
   async function signOut() {
     try {
       await logout();
+      clearAdminEntry();
       client.clear();
-      navigate('/admin/login');
+      navigate('/', { replace: true });
     } catch {
       /* Preserve session state if logout fails. */
     }
@@ -185,7 +177,7 @@ export default function AdminPage() {
               </header>
               <section className="cms-card">
                 <h2>Project editor</h2>
-                <ProjectsEditor />
+                <ProjectsEditor /><ManagedEditor kind="covers" />
               </section>
               <section className="cms-card">
                 <h2>Project galleries</h2>
@@ -198,50 +190,9 @@ export default function AdminPage() {
             </>
           )}
 
-          {active === 'skills' && (
-            <>
-              <header className="cms-header">
-                <h1>Skills</h1>
-                <p>Manage technical skills and learning topics.</p>
-              </header>
-              <section className="cms-card">
-                <h2>Add skill</h2>
-                <form className="contact-form" onSubmit={(event) => { event.preventDefault(); if (name.trim()) create.mutate(name); }}>
-                  <label>New skill <input value={name} onChange={(event) => setName(event.target.value)} maxLength={200} required /></label>
-                  <button className="button button--primary" disabled={create.isPending}>Save draft</button>
-                  {create.isError && <p role="alert">Unable to save skill.</p>}
-                </form>
-              </section>
-              {skillList.isPending && <p role="status">Loading skills…</p>}
-              {skillList.isError && <p role="alert">Unable to load skills.</p>}
-              <ul className="cms-list">{skillList.data?.map((item) => <SkillEditor key={item.id} skill={item} />)}</ul>
-            </>
-          )}
-
-          {active === 'achievements' && (
-            <>
-              <header className="cms-header">
-                <h1>Achievements</h1>
-                <p>Add, publish, and update milestones and awards.</p>
-              </header>
-              <section className="cms-card">
-                <AchievementsEditor />
-              </section>
-            </>
-          )}
-
-          {active === 'certificates' && (
-            <>
-              <header className="cms-header">
-                <h1>Certificates</h1>
-                <p>Manage certifications and upload certificate images for your portfolio.</p>
-              </header>
-              <section className="cms-card">
-                <h2>Certifications list</h2>
-                <AchievementsEditor certificateMode />
-              </section>
-            </>
-          )}
+          {active === 'skills' && <><ManagedEditor kind="skills" /><ManagedEditor kind="categories" /></>}
+          {active === 'achievements' && <ManagedEditor kind="certificates" />}
+          {['contact','social','enquiries','services'].includes(active) && <ManagedEditor key={active} kind={active} />}
 
           {active === 'experience' && (
             <>
@@ -256,18 +207,6 @@ export default function AdminPage() {
               <section className="cms-card">
                 <h2>Education</h2>
                 <EducationEditor />
-              </section>
-            </>
-          )}
-
-          {active === 'resume' && (
-            <>
-              <header className="cms-header">
-                <h1>Résumé</h1>
-                <p>Choose which published PDF is served on your résumé page.</p>
-              </header>
-              <section className="cms-card">
-                <ResumeEditor />
               </section>
             </>
           )}

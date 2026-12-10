@@ -135,15 +135,8 @@ function ProjectForm({
       }} /></label>
       <label>Slug<input value={value.slug} maxLength={200} pattern="[a-z0-9]+(-[a-z0-9]+)*" required onChange={(e) => setValue({ ...value, slug: e.target.value })} /></label>
       <label>Project type<input value={value.projectType ?? ''} maxLength={200} onChange={(e) => setValue({ ...value, projectType: e.target.value })} /></label>
-      <label>Project state<input value={value.projectState ?? ''} maxLength={100} onChange={(e) => setValue({ ...value, projectState: e.target.value })} /></label>
       <label>Short description<textarea value={value.shortDescription ?? ''} maxLength={1000} onChange={(e) => setValue({ ...value, shortDescription: e.target.value })} /></label>
       <label>Overview<textarea value={value.overview ?? ''} maxLength={20000} onChange={(e) => setValue({ ...value, overview: e.target.value })} /></label>
-      <label>Problem statement<textarea value={value.problemStatement ?? ''} maxLength={20000} onChange={(e) => setValue({ ...value, problemStatement: e.target.value })} /></label>
-      <label>Solution<textarea value={value.solution ?? ''} maxLength={20000} onChange={(e) => setValue({ ...value, solution: e.target.value })} /></label>
-      <label>Contributions<textarea value={value.contributions ?? ''} maxLength={20000} onChange={(e) => setValue({ ...value, contributions: e.target.value })} /></label>
-      <label>Architecture<textarea value={value.architecture ?? ''} maxLength={20000} onChange={(e) => setValue({ ...value, architecture: e.target.value })} /></label>
-      <label>Challenges<textarea value={value.challenges ?? ''} maxLength={20000} onChange={(e) => setValue({ ...value, challenges: e.target.value })} /></label>
-      <label>Lessons learned<textarea value={value.lessonsLearned ?? ''} maxLength={20000} onChange={(e) => setValue({ ...value, lessonsLearned: e.target.value })} /></label>
       <label>Repository URL<input type="url" value={value.repositoryUrl ?? ''} maxLength={2048} onChange={(e) => setValue({ ...value, repositoryUrl: e.target.value })} /></label>
       <label>Live demo URL<input type="url" value={value.liveDemoUrl ?? ''} maxLength={2048} onChange={(e) => setValue({ ...value, liveDemoUrl: e.target.value })} /></label>
       <label>Technologies (comma-separated)<input value={techText} onChange={(e) => setTechText(e.target.value)} /></label>

@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import AdminPage from './AdminPage';
 import * as adminService from './adminService';
 
+vi.mock('./managedService', () => ({ managedList: vi.fn().mockResolvedValue([]), managedWrite: vi.fn() }));
 vi.mock('./adminService', () => ({
   achievements: vi.fn(),
   adminProject: vi.fn(),
@@ -28,12 +29,10 @@ vi.mock('./adminService', () => ({
   portraitSettings: vi.fn(),
   profileSettings: vi.fn(),
   removeGalleryItem: vi.fn(),
-  resumeSettings: vi.fn(),
   saveGalleryItem: vi.fn(),
   savePortrait: vi.fn(),
   saveProfile: vi.fn(),
   saveProjectSeo: vi.fn(),
-  saveResume: vi.fn(),
   skills: vi.fn(),
   updateAchievement: vi.fn(),
   updateEducation: vi.fn(),
@@ -79,7 +78,7 @@ test('renders CMS shell, sidebar navigation, and Media Library layout', async ()
   expect(screen.getByText('JPEG')).toBeInTheDocument();
   expect(screen.getByText('Microsoft SQL Server storage')).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Certificates' }));
-  expect(await screen.findByRole('heading', { name: 'Certificates' })).toBeInTheDocument();
-  expect(screen.getByLabelText(/Upload certificate image/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Achievements & Certificates' }));
+  expect(await screen.findByRole('heading', { name: 'Achievements & Certificates' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add record' })).toBeInTheDocument();
 });
