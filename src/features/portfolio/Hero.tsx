@@ -1,4 +1,3 @@
-import { motion, useReducedMotion } from 'framer-motion';
 import { useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import type { Profile } from './homeService';
@@ -27,7 +26,6 @@ function HeroHexPattern() {
 }
 
 export function Hero({ profile }: { profile: Profile }) {
-  const reducedMotion = useReducedMotion();
   const [failedImage, setFailedImage] = useState<string | null>(null);
   const api = import.meta.env.VITE_API_BASE_URL ?? '';
   const image = profile.portrait_visible
@@ -40,11 +38,8 @@ export function Hero({ profile }: { profile: Profile }) {
   return (
     <section className="hero" aria-labelledby="hero-title">
       <div className="container hero__inner">
-        <motion.div
+        <div
           className="hero__copy"
-          initial={reducedMotion ? false : { opacity: 0, y: 14 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: reducedMotion ? 0 : 0.55 }}
         >
           <p className="hero__hello">Hello, I’m</p>
           <h1 id="hero-title" className="display">{profile.full_name}</h1>
@@ -57,13 +52,10 @@ export function Hero({ profile }: { profile: Profile }) {
             <Button to="/projects">Explore my work</Button>
             <Button variant="secondary" to="/resume">View résumé</Button>
           </div>
-        </motion.div>
+        </div>
 
-        <motion.div
+        <div
           className={`hero__visual hero__visual--${layout}`}
-          initial={reducedMotion ? false : { opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: reducedMotion ? 0 : 0.7, delay: reducedMotion ? 0 : 0.1 }}
         >
           <div className="hero__geometry" aria-hidden="true">
             <HeroHexPattern />
@@ -78,6 +70,7 @@ export function Hero({ profile }: { profile: Profile }) {
                 style={{ objectPosition: `${x}% ${y}%` }}
                 onError={() => setFailedImage(image)}
                 fetchPriority="high"
+                decoding="async"
               />
             ) : (
               <div className="hero__monogram" aria-label={`${profile.brand_name} monogram`}>
@@ -85,7 +78,7 @@ export function Hero({ profile }: { profile: Profile }) {
               </div>
             )}
           </div>
-        </motion.div>
+        </div>
       </div>
     </section>
   );

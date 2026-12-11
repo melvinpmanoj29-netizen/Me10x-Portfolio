@@ -65,3 +65,13 @@ test('does not invent a résumé when the API fails', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load');
   expect(screen.queryByRole('article')).not.toBeInTheDocument();
 });
+
+test('does not download cached content after a refresh failure', async () => {
+  vi.mocked(buildResume).mockResolvedValueOnce(sampleData('Original')).mockRejectedValue(new Error('offline'));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><ResumePage /></QueryClientProvider>);
+  await screen.findByRole('article');
+  fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+  await waitFor(() => expect(screen.getAllByRole('alert').some(x => x.textContent?.includes('Unable to generate PDF'))).toBe(true));
+  expect(downloadResumePdf).not.toHaveBeenCalled();
+});

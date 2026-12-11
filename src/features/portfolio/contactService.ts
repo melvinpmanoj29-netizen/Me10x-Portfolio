@@ -5,5 +5,5 @@ export async function contactInfo(){return read<ContactInfo[]>('/api/content/con
 export async function socialLinks(){return read<SocialLink[]>('/api/content/social');}
 export async function contactChallenge(){return read<{local:boolean;token?:string}>('/api/contact/challenge');}
 export function socialIconUrl(platform: string, url: string) {
-  return `${import.meta.env.VITE_API_BASE_URL ?? ''}/api/social/icon?platform=${encodeURIComponent(platform)}&url=${encodeURIComponent(url)}`;
+  return `${import.meta.env.VITE_API_BASE_URL ?? ''}/api/social/icon?theme=monochrome-v2&platform=${encodeURIComponent(platform)}&url=${encodeURIComponent(url)}`;
 }

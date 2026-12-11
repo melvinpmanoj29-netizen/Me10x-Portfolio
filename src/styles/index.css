@@ -43,7 +43,9 @@ html, body, #root { min-height:100%; } #root { min-height:100svh; display:flex; 
 .contact-details .contact-social__list li { padding:0; border-bottom:0; }
 .contact-social__link { display:flex; align-items:center; gap:.75rem; padding:.75rem .95rem; border:1px solid #302b24; border-radius:10px; background:linear-gradient(145deg,#161512,#0e0e0e); color:var(--color-text); font-weight:500; transition:border-color .2s ease, transform .2s ease, background .2s ease; }
 .contact-social__link:hover { border-color:var(--color-accent); transform:translateY(-2px); }
-.contact-social__icon { width:18px; height:18px; object-fit:contain; flex:none; }
+.contact-social__icon { width:18px; height:18px; flex:none; position:relative; display:inline-flex; color:var(--color-accent); }
+.contact-social__mask { display:block; width:100%; height:100%; background-color:var(--color-accent); mask-size:contain; mask-repeat:no-repeat; mask-position:center; mask-mode:alpha; -webkit-mask-size:contain; -webkit-mask-repeat:no-repeat; -webkit-mask-position:center; }
+.contact-social__loader { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
 .contact-social__fallback { color:var(--color-accent); flex:none; }
 .contact-social__label { flex:1; }
 .contact-social__arrow { color:var(--color-accent); flex:none; }

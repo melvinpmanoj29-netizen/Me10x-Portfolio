@@ -89,18 +89,8 @@ public static partial class SocialIcons
             }
         }
 
-        // 2. Fallback: download site symbol favicon by domain
-        if (!string.IsNullOrEmpty(host))
-        {
-            var favicon = await TryFetchFaviconAsync(client, $"https://www.google.com/s2/favicons?domain={Uri.EscapeDataString(host)}&sz=64", ct);
-            if (favicon is not null)
-            {
-                var entry = new CachedIcon(favicon.Value.Bytes, favicon.Value.ContentType, DateTimeOffset.UtcNow.AddHours(24));
-                Store(key, entry);
-                return entry;
-            }
-        }
-
+        // Unknown sites use the frontend's theme-coloured globe. Raster favicons
+        // cannot reliably preserve their details when recoloured as silhouettes.
         return null;
     }
 
@@ -127,18 +117,4 @@ public static partial class SocialIcons
         catch { return null; }
     }
 
-    private static async Task<(byte[] Bytes, string ContentType)?> TryFetchFaviconAsync(HttpClient client, string endpoint, CancellationToken ct)
-    {
-        try
-        {
-            using var res = await client.GetAsync(endpoint, ct);
-            if (!res.IsSuccessStatusCode) return null;
-            var contentType = res.Content.Headers.ContentType?.MediaType ?? "";
-            if (!contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) || contentType.Contains("svg", StringComparison.OrdinalIgnoreCase)) return null;
-            var bytes = await res.Content.ReadAsByteArrayAsync(ct);
-            if (bytes.Length is 0 or > 100_000) return null;
-            return (bytes, contentType);
-        }
-        catch { return null; }
-    }
 }

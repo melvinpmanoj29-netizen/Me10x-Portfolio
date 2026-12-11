@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, test, vi } from 'vitest';
-import { ContactDetails } from './ContactDetails';
+import { ContactDetails, PlatformIcon } from './ContactDetails';
 import * as contactService from './contactService';
 
 vi.mock('./contactService', async () => {
@@ -18,7 +18,18 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-test('renders social links with auto-resolved platform icon URLs', async () => {
+test.each(['https://discord.gg/invite', 'https://discord.com/users/123', 'https://www.discordapp.com/invite/test'])('recognises Discord URLs without a remote icon request: %s', url => {
+  const { container } = render(<PlatformIcon platform="Community" url={url} />);
+  expect(container.querySelector('svg[fill="currentColor"] path')).not.toBeNull();
+  expect(container.querySelector('img')).toBeNull();
+});
+
+test('does not mistake a lookalike domain for Discord', () => {
+  const { container } = render(<PlatformIcon platform="Community" url="https://notdiscord.com" />);
+  expect(container.querySelector('img')).not.toBeNull();
+});
+
+test('renders known social brands using theme-coloured vectors', async () => {
   vi.mocked(contactService.contactInfo).mockResolvedValue([
     {
       heading: 'Contact',
@@ -48,7 +59,6 @@ test('renders social links with auto-resolved platform icon URLs', async () => {
   );
 
   expect(await screen.findByText('GitHub Profile')).toBeInTheDocument();
-  const img = container.querySelector('img.contact-social__icon');
-  expect(img).not.toBeNull();
-  expect(img?.getAttribute('src')).toContain('/api/social/icon?platform=GitHub');
+  expect(container.querySelector('.contact-social__link svg.contact-social__fallback')).not.toBeNull();
+  expect(container.querySelector('img.contact-social__icon')).toBeNull();
 });

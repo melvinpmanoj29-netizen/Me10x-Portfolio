@@ -1,22 +1,38 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, Clock, Globe, Mail, MapPin, MessageCircle, Phone } from 'lucide-react';
+import { ArrowUpRight, Clock, Github, Globe, Linkedin, Mail, MapPin, Phone } from 'lucide-react';
 import { useState } from 'react';
 import { contactInfo, socialIconUrl, socialLinks } from './contactService';
+import { DiscordIcon } from './DiscordIcon';
+import { resolvePlatformIcon } from './platformIconRegistry';
 
 export function PlatformIcon({ platform, url }: { platform: string; url: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed || !platform.trim()) {
+  const resolved = resolvePlatformIcon(platform, url);
+  const source = resolved.assetUrl ?? socialIconUrl(resolved.slug, url);
+  const [loadedSource, setLoadedSource] = useState<string | null>(null);
+  const [failedSource, setFailedSource] = useState<string | null>(null);
+  const normalized = resolved.slug;
+  if (normalized === 'discord') {
+    return <DiscordIcon />;
+  }
+  // Render these brands with currentColor so contacts and footer use the same
+  // theme token, independent of CDN colours or raster favicon fallbacks.
+  if (normalized === 'github') {
+    return <Github size={18} className="contact-social__fallback" aria-hidden="true" />;
+  }
+  if (normalized === 'linkedin') {
+    return <Linkedin size={18} className="contact-social__fallback" aria-hidden="true" />;
+  }
+  if (failedSource === source || !resolved.slug) {
     return <Globe size={16} className="contact-social__fallback" aria-hidden="true" />;
   }
   return (
-    <img
-      src={socialIconUrl(platform, url)}
-      alt=""
-      aria-hidden="true"
-      className="contact-social__icon"
-      loading="lazy"
-      onError={() => setFailed(true)}
-    />
+    <span className="contact-social__icon" aria-hidden="true">
+      {loadedSource === source
+        ? <span className="contact-social__mask" style={{ maskImage: `url("${source}")`, WebkitMaskImage: `url("${source}")` }} />
+        : <Globe size={18} className="contact-social__fallback" />}
+      <img src={source} alt="" className="contact-social__loader"
+        onLoad={() => setLoadedSource(source)} onError={() => setFailedSource(source)} />
+    </span>
   );
 }
 
@@ -50,7 +66,7 @@ export function ContactDetails() {
             target="_blank"
             rel="noreferrer"
           >
-            <MessageCircle size={16} aria-hidden="true" />
+            <PlatformIcon platform="WhatsApp" url="https://wa.me/" />
             <span>WhatsApp</span>
             <ArrowUpRight size={14} className="contact-details__arrow" aria-hidden="true" />
           </a>

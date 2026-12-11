@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { useState } from 'react';
 import { buildResume } from './resumeBuilderService';
-import { downloadResumePdf } from './resumePdfService';
 import { usePageSeo } from '../../lib/usePageSeo';
 import './resume.css';
 
@@ -25,11 +24,12 @@ export default function ResumePage() {
     setDownloading(true);
     try {
       const refreshed = await query.refetch();
-      const latest = refreshed.data ?? data;
+      const latest = refreshed.data;
       if (refreshed.isError || !latest?.profile) {
         setDownloadError(true);
         return;
       }
+      const { downloadResumePdf } = await import('./resumePdfService');
       await downloadResumePdf(latest);
     } catch {
       setDownloadError(true);
@@ -64,6 +64,10 @@ export default function ResumePage() {
           <header className="ats-resume__header">
             <h2>{data.profile.full_name}</h2>
             {data.profile.headline && <p className="ats-resume__headline">{data.profile.headline}</p>}
+          </header>
+          <div className="ats-resume__columns">
+          <aside className="ats-resume__sidebar" aria-label="Contact and skills">
+            {(data.contact?.email || data.contact?.phone || data.contact?.location || data.social.some(x => x.url.startsWith('https://'))) && <section className="ats-resume__section"><h2>Contact</h2>
             {(data.contact?.email || data.contact?.phone || data.contact?.location) && (
               <p className="ats-resume__meta">
                 {[data.contact?.email, data.contact?.phone, data.contact?.location].filter(Boolean).join('  •  ')}
@@ -73,23 +77,14 @@ export default function ResumePage() {
               <p className="ats-resume__links">
                 {data.social
                   .filter((x) => x.url.startsWith('https://'))
-                  .map((x, idx) => (
+                  .map((x) => (
                     <span key={x.id}>
-                      {idx > 0 ? '  |  ' : ''}
-                      <strong>{x.label}:</strong> <a href={x.url} target="_blank" rel="noopener noreferrer">{x.url}</a>
+                      <strong>{x.label}:</strong> <a href={x.url} target="_blank" rel="noopener noreferrer">{x.url.replace(/^https:\/\//, '')}</a>
                     </span>
                   ))}
               </p>
             )}
-          </header>
-
-          {data.profile.bio && (
-            <section className="ats-resume__section">
-              <h2>Professional Summary</h2>
-              <p>{data.profile.bio}</p>
-            </section>
-          )}
-
+            </section>}
           {data.skills.length > 0 && (
             <section className="ats-resume__section">
               <h2>Technical Skills</h2>
@@ -104,6 +99,15 @@ export default function ResumePage() {
                   </p>
                 ))}
               </div>
+            </section>
+          )}
+
+          </aside>
+          <div className="ats-resume__main">
+          {data.profile.bio && (
+            <section className="ats-resume__section">
+              <h2>Professional Summary</h2>
+              <p>{data.profile.bio}</p>
             </section>
           )}
 
@@ -183,6 +187,8 @@ export default function ResumePage() {
               ))}
             </section>
           )}
+          </div>
+          </div>
         </article>
       )}
       {data && !data.profile && <p>No published profile is available to view a résumé.</p>}

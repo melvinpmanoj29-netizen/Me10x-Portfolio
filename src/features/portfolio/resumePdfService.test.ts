@@ -84,7 +84,7 @@ test('generates a valid PDF and updates PDF content when published portfolio dat
   const firstBytes = await buildResumePdf(makeResume());
   expect(Buffer.from(firstBytes.slice(0, 5)).toString('ascii')).toBe('%PDF-');
   const firstStreamText = await extractPdfContentText(firstBytes);
-  expect(firstStreamText).toContain('Melvin P Manoj');
+  expect(firstStreamText).toContain('MELVIN P MANOJ');
   expect(firstStreamText).toContain('ME10XLUXE');
 
   const secondBytes = await buildResumePdf(
@@ -103,4 +103,18 @@ test('generates a valid PDF and updates PDF content when published portfolio dat
 test('formats safe PDF filename from full name', () => {
   expect(resumePdfFilename('Melvin P Manoj')).toBe('melvin-p-manoj-resume.pdf');
   expect(resumePdfFilename('   ')).toBe('resume.pdf');
+});
+
+test('paginates long content and preserves long organisation names', async () => {
+  const organisation = 'International Software Engineering Research and Development Organisation';
+  const bytes = await buildResumePdf(makeResume({ experience: Array.from({ length: 30 }, (_, i) => ({
+    id: String(i), title: `Position ${i}`, organisation,
+    description: 'Designed and delivered reliable software. '.repeat(10),
+  })) }));
+  expect((await PDFDocument.load(bytes)).getPageCount()).toBeGreaterThan(2);
+  expect(await extractPdfContentText(bytes)).toContain(organisation);
+});
+
+test('rejects unsupported characters instead of silently losing résumé content', async () => {
+  await expect(buildResumePdf(makeResume({ skills: [{ id: 's', name: '技能' }] }))).rejects.toThrow('unsupported');
 });

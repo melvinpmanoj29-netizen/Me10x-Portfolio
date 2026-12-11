@@ -85,7 +85,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss(), adminServerValidation(apiTarget)],
     server: {
-      watch: { ignored: ['**/server/**/bin/**', '**/server/**/obj/**'] },
+      watch: { ignored: ['**/server/**/bin/**', '**/server/**/obj/**', '**/artifacts/**', '**/test-results/**'] },
       proxy: { '/api': { target: apiTarget, changeOrigin: true } },
     },
     preview: {
