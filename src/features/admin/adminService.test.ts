@@ -7,7 +7,7 @@ test('login fetches a CSRF token and sends it with the authentication request', 
   vi.stubGlobal('fetch', mock);
   await login('admin@example.invalid', 'test-password');
   expect(mock).toHaveBeenCalledTimes(2);
-  expect(mock.mock.calls[1][1]).toMatchObject({ method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': 'csrf-test' }, body: JSON.stringify({ email: 'admin@example.invalid', password: 'test-password' }) });
+  expect(mock.mock.calls[1][1]).toMatchObject({ method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': 'csrf-test' }, body: JSON.stringify({ email: 'admin@example.invalid', password: 'test-password' }) });
 });
 test('login fails closed when CSRF token request fails', async () => {
   const mock = vi.fn().mockResolvedValue({ ok: false }); vi.stubGlobal('fetch', mock);

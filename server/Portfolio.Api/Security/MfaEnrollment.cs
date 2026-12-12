@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Data;
-using Microsoft.Data.SqlClient;
+using System.Data.Common;
+using Portfolio.Api.Data;
 
 namespace Portfolio.Api.Security;
 
@@ -23,12 +24,12 @@ public sealed class MfaEnrollment(MfaSecrets secrets)
     }
 
     /// <summary>Stores a pending secret only for a disabled account that has not confirmed MFA.</summary>
-    public static async Task<bool> StorePendingAsync(SqlConnection connection, Guid adminId, byte[] protectedSecret, CancellationToken cancellationToken, SqlTransaction? transaction = null)
+    public static async Task<bool> StorePendingAsync(DbConnection connection, Guid adminId, byte[] protectedSecret, CancellationToken cancellationToken, DbTransaction? transaction = null)
     {
         if (protectedSecret.Length == 0) return false;
-        await using var command = new SqlCommand("UPDATE dbo.admin_users SET mfa_secret_protected=@secret,mfa_last_counter=NULL WHERE id=@id AND enabled=0 AND mfa_confirmed=0 AND mfa_secret_protected IS NULL", connection, transaction);
-        command.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = adminId;
-        command.Parameters.Add("@secret", SqlDbType.VarBinary, -1).Value = protectedSecret;
+        await using var command = PortfolioDatabase.CreateCommand(connection, "UPDATE dbo.admin_users SET mfa_secret_protected=@secret,mfa_last_counter=NULL WHERE id=@id AND enabled=0 AND mfa_confirmed=0 AND mfa_secret_protected IS NULL", transaction);
+        PortfolioDatabase.AddParam(command, "@id", DbType.Guid, adminId);
+        PortfolioDatabase.AddParam(command, "@secret", DbType.Binary, protectedSecret);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 }

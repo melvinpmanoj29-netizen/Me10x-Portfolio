@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { apiUrl } from '../../lib/apiUrl';
 import { Button } from '../../components/ui/Button';
 import type { Profile } from './homeService';
 
@@ -27,9 +28,8 @@ function HeroHexPattern() {
 
 export function Hero({ profile }: { profile: Profile }) {
   const [failedImage, setFailedImage] = useState<string | null>(null);
-  const api = import.meta.env.VITE_API_BASE_URL ?? '';
   const image = profile.portrait_visible
-    ? profile.portrait_preview_url ?? (profile.portrait_media_id ? `${api}/api/media/${encodeURIComponent(profile.portrait_media_id)}` : null)
+    ? profile.portrait_preview_url ?? (profile.portrait_media_id ? apiUrl(`/api/media/${encodeURIComponent(profile.portrait_media_id)}`) : null)
     : null;
   const x = Math.min(100, Math.max(0, Number(profile.portrait_position_x) || 0));
   const y = Math.min(100, Math.max(0, Number(profile.portrait_position_y) || 0));

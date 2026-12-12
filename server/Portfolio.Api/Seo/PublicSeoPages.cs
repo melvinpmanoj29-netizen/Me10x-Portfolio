@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using Microsoft.Data.SqlClient;
+using Portfolio.Api.Data;
 
 namespace Portfolio.Api.Seo;
 
@@ -17,16 +17,16 @@ public static class PublicSeoPages
         html = html.Replace("<!--seo-content-->", "<main><h1>Page not found</h1><a href=\"/\">Back to portfolio</a></main>", StringComparison.Ordinal);
         context.Response.Headers["X-Robots-Tag"] = "noindex, nofollow"; return Results.Content(html, "text/html; charset=utf-8", statusCode: 404);
     }
-    public static async Task<IResult> RenderAsync(string page, IConfiguration config, CancellationToken ct)
+    public static async Task<IResult> RenderAsync(string page, PortfolioDatabase database, IConfiguration config, CancellationToken ct)
     {
-        var cs = config.GetConnectionString("Portfolio"); var templatePath = config["Frontend:IndexPath"];
-        if (string.IsNullOrWhiteSpace(cs) || string.IsNullOrWhiteSpace(templatePath) || !File.Exists(templatePath) || !Uri.TryCreate(config["Site:PublicUrl"], UriKind.Absolute, out var site) || site.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(site.UserInfo) || site.AbsolutePath != "/" || !string.IsNullOrEmpty(site.Query) || !string.IsNullOrEmpty(site.Fragment)) return Results.StatusCode(503);
+        var templatePath = config["Frontend:IndexPath"];
+        if (!database.IsConfigured || string.IsNullOrWhiteSpace(templatePath) || !File.Exists(templatePath) || !Uri.TryCreate(config["Site:PublicUrl"], UriKind.Absolute, out var site) || site.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(site.UserInfo) || site.AbsolutePath != "/" || !string.IsNullOrEmpty(site.Query) || !string.IsNullOrEmpty(site.Fragment)) return Results.StatusCode(503);
         var origin = site.GetLeftPart(UriPartial.Authority); var encoder = HtmlEncoder.Default;
-        await using var db = new SqlConnection(cs); await db.OpenAsync(ct);
+        await using var db = await database.OpenConnectionAsync(ct);
         string title, description, path, heading; string? structured = null; var body = new StringBuilder();
         if (page == "home")
         {
-            await using var command = new SqlCommand("SELECT full_name,brand_name,headline,bio FROM dbo.public_profile WHERE id=1 AND status='published'", db); await using var reader = await command.ExecuteReaderAsync(ct);
+            await using var command = PortfolioDatabase.CreateCommand(db, "SELECT full_name,brand_name,headline,bio FROM dbo.public_profile WHERE id=1 AND status='published'"); await using var reader = await command.ExecuteReaderAsync(ct);
             if (!await reader.ReadAsync(ct)) return Results.NotFound();
             var name = reader.GetString(0); var brand = reader.GetString(1); var headline = reader.IsDBNull(2) ? "" : reader.GetString(2); var bio = reader.IsDBNull(3) ? "" : reader.GetString(3);
             title = name + " | " + brand; description = string.IsNullOrWhiteSpace(bio) ? headline : bio; heading = name; path = "/";
@@ -36,19 +36,19 @@ public static class PublicSeoPages
         else if (page == "projects")
         {
             title = "Projects | ME10X"; description = "Explore projects by Melvin P Manoj."; heading = "Projects"; path = "/projects";
-            await using var command = new SqlCommand("SELECT title,slug,short_description FROM dbo.projects WHERE status='published' AND deleted_at IS NULL ORDER BY display_order,id", db); await using var reader = await command.ExecuteReaderAsync(ct); body.Append("<ul>");
+            await using var command = PortfolioDatabase.CreateCommand(db, "SELECT title,slug,short_description FROM dbo.projects WHERE status='published' AND deleted_at IS NULL ORDER BY display_order,id"); await using var reader = await command.ExecuteReaderAsync(ct); body.Append("<ul>");
             while (await reader.ReadAsync(ct)) { var url = "/projects/" + Uri.EscapeDataString(reader.GetString(1)); body.Append("<li><a href=\"").Append(encoder.Encode(url)).Append("\">").Append(encoder.Encode(reader.GetString(0))).Append("</a>"); if (!reader.IsDBNull(2)) body.Append("<p>").Append(encoder.Encode(reader.GetString(2))).Append("</p>"); body.Append("</li>"); } body.Append("</ul>");
         }
         else if (page == "achievements")
         {
             title = "Achievements | ME10X"; description = "Achievements and certifications by Melvin P Manoj."; heading = "Achievements & certifications"; path = "/achievements";
-            await using var command = new SqlCommand("SELECT title,description FROM dbo.achievements WHERE status='published' ORDER BY display_order,id", db); await using var reader = await command.ExecuteReaderAsync(ct); body.Append("<ul>");
+            await using var command = PortfolioDatabase.CreateCommand(db, "SELECT title,description FROM dbo.achievements WHERE status='published' ORDER BY display_order,id"); await using var reader = await command.ExecuteReaderAsync(ct); body.Append("<ul>");
             while (await reader.ReadAsync(ct)) { body.Append("<li>").Append(encoder.Encode(reader.GetString(0))); if (!reader.IsDBNull(1)) body.Append(" — ").Append(encoder.Encode(reader.GetString(1))); body.Append("</li>"); } body.Append("</ul>");
         }
         else if (page == "resume")
         {
             title = "Résumé | ME10X"; description = "Résumé of Melvin P Manoj."; heading = "Résumé"; path = "/resume";
-            await using var command = new SqlCommand("SELECT COUNT(*) FROM dbo.public_profile p JOIN dbo.media_assets m ON m.id=p.resume_media_id WHERE p.id=1 AND p.status='published' AND m.status='published' AND m.mime_type='application/pdf'", db);
+            await using var command = PortfolioDatabase.CreateCommand(db, "SELECT COUNT(*) FROM dbo.public_profile p JOIN dbo.media_assets m ON m.id=p.resume_media_id WHERE p.id=1 AND p.status='published' AND m.status='published' AND m.mime_type='application/pdf'");
             if (Convert.ToInt32(await command.ExecuteScalarAsync(ct)) == 1) body.Append("<a href=\"/api/resume/download\">Download résumé</a>"); else body.Append("<p>No résumé is currently available.</p>");
         }
         else return Results.NotFound();

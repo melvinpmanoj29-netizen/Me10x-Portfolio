@@ -1,4 +1,5 @@
 using System.Text;
+using Portfolio.Api.Data;
 using Portfolio.Api.Security;
 using Microsoft.AspNetCore.DataProtection;
 using System.Security.Claims;
@@ -85,3 +86,14 @@ var adminPrincipal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimType
 if (AdminAccessControl.IsAdminPrincipal(null) || AdminAccessControl.IsAdminPrincipal(unauthenticatedAdminClaim) || AdminAccessControl.IsAdminPrincipal(nonAdminPrincipal) || !AdminAccessControl.IsAdminPrincipal(adminPrincipal))
     throw new Exception("Admin principal role enforcement failed");
 Console.WriteLine("Admin access-control path canonicalization and role enforcement checks passed.");
+if (PortfolioDatabase.ResolveProvider(null, "postgresql://user:pass@ep-demo.ap-southeast-1.aws.neon.tech/neondb?sslmode=require") != DatabaseProviderKind.PostgreSql)
+    throw new Exception("PostgreSQL URI provider auto-detection failed");
+if (PortfolioDatabase.ResolveProvider(null, @"Server=.\MSSQLSERVER06;Database=ME10XPortfolioDB;Integrated Security=true") != DatabaseProviderKind.SqlServer)
+    throw new Exception("SQL Server provider auto-detection failed");
+var pgBuilt = PortfolioDatabase.BuildPostgresConnectionString("postgresql://demo:pw@ep-demo.ap-southeast-1.aws.neon.tech/neondb?sslmode=require");
+if (!pgBuilt.Contains("SSL Mode=Require", StringComparison.OrdinalIgnoreCase) || !pgBuilt.Contains("Maximum Pool Size=15", StringComparison.OrdinalIgnoreCase))
+    throw new Exception($"Unexpected PostgreSQL connection string properties: {pgBuilt}");
+var pgSql = PortfolioDatabase.AdaptSql("SELECT CASE WHEN email_visible=1 THEN email END FROM dbo.public_profile WHERE id=1 AND enabled=1 AND portrait_visible=1", true);
+if (pgSql.Contains("dbo.", StringComparison.Ordinal) || !pgSql.Contains("id=1", StringComparison.Ordinal) || !pgSql.Contains("enabled=TRUE", StringComparison.Ordinal) || !pgSql.Contains("email_visible=TRUE", StringComparison.Ordinal))
+    throw new Exception($"PostgreSQL SQL adaptation failed: {pgSql}");
+Console.WriteLine("PostgreSQL provider resolution, pooling defaults, and SQL adaptation checks passed.");

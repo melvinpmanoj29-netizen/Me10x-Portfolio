@@ -1,7 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.Data.SqlClient;
 using System.Data;
+using System.Data.Common;
+using Portfolio.Api.Data;
 
 namespace Portfolio.Api.Security;
 
@@ -16,12 +17,12 @@ public static class RecoveryCodes
         return SHA256.HashData(Encoding.ASCII.GetBytes(code));
     }
 
-    public static async Task<bool> ConsumeAsync(SqlConnection connection, Guid adminId, string? code, CancellationToken cancellationToken, SqlTransaction? transaction = null)
+    public static async Task<bool> ConsumeAsync(DbConnection connection, Guid adminId, string? code, CancellationToken cancellationToken, DbTransaction? transaction = null)
     {
         var hash = Hash(code); if (hash is null) return false;
-        await using var command = new SqlCommand("UPDATE dbo.admin_recovery_codes SET used_at=SYSUTCDATETIME() WHERE admin_user_id=@id AND code_hash=@hash AND used_at IS NULL AND EXISTS (SELECT 1 FROM dbo.admin_users WHERE id=@id AND enabled=1 AND mfa_confirmed=1)", connection, transaction);
-        command.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = adminId;
-        command.Parameters.Add("@hash", SqlDbType.VarBinary, 64).Value = hash;
+        await using var command = PortfolioDatabase.CreateCommand(connection, "UPDATE dbo.admin_recovery_codes SET used_at=SYSUTCDATETIME() WHERE admin_user_id=@id AND code_hash=@hash AND used_at IS NULL AND EXISTS (SELECT 1 FROM dbo.admin_users WHERE id=@id AND enabled=1 AND mfa_confirmed=1)", transaction);
+        PortfolioDatabase.AddParam(command, "@id", DbType.Guid, adminId);
+        PortfolioDatabase.AddParam(command, "@hash", DbType.Binary, hash);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 }

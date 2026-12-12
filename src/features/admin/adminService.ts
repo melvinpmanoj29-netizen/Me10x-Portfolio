@@ -1,4 +1,5 @@
-const base = import.meta.env.VITE_API_BASE_URL ?? '';
+import { apiUrl } from '../../lib/apiUrl';
+
 export type ContentStatus = 'draft' | 'published' | 'archived';
 export interface Skill { id: string; name: string; description: string | null; isLearning: boolean; status: ContentStatus | string; displayOrder: number }
 export interface Media { id: string; name: string; mimeType: string; altText: string | null; status: string }
@@ -20,7 +21,7 @@ export interface Education { id: string; qualification: string; institution: str
 export interface GalleryItem { mediaId: string; name: string; status: string; displayOrder: number }
 
 async function request(path: string, init?: RequestInit) {
-  const response = await fetch(`${base}${path}`, { ...init, credentials: 'same-origin' });
+  const response = await fetch(apiUrl(path), { ...init, credentials: 'include' });
   if (!response.ok) throw new Error('Request failed');
   return response;
 }

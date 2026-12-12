@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: me10x-portfolio-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: Database__Provider
+        value: PostgreSql
+      - key: ConnectionStrings__Portfolio
+        sync: false
+      - key: Cors__AllowedOrigins
+        value: https://me10x-portfolio.pages.dev
+      - key: Site__PublicUrl
+        value: https://me10x-portfolio.pages.dev/
+      - key: Security__PersistKeysToDatabase
+        value: "true"
+      - key: Security__DataProtectionKey
+        sync: false
+      - key: Turnstile__Secret
+        sync: false
+      - key: Turnstile__Hostname
+        value: me10x-portfolio.pages.dev

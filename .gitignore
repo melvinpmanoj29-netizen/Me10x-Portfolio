@@ -13,11 +13,16 @@ supabase/.temp/
 server/**/bin/
 server/**/obj/
 server/**/publish/
+publish/
 server/**/appsettings.*.local.json
 secrets.json
+**/secrets.json
 *.pfx
+*.p12
 *.pem
 *.key
+*.dump
+*.bak
 .vs/
 *.user
 *.suo

@@ -1,3 +1,4 @@
+import { apiUrl } from '../../lib/apiUrl';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import {
@@ -153,7 +154,7 @@ function AchievementRow({
         {attached && attached.status === 'published' && (
           <img
             className="cms-cert-thumb"
-            src={`${import.meta.env.VITE_API_BASE_URL ?? ''}/api/media/${encodeURIComponent(attached.id)}`}
+            src={apiUrl(`/api/media/${encodeURIComponent(attached.id)}`)}
             alt={attached.altText || value.title}
           />
         )}

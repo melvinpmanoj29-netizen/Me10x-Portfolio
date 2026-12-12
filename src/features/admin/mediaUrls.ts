@@ -1,1 +1,3 @@
-export const previewUrl = (id: string) => `${import.meta.env.VITE_API_BASE_URL ?? ''}/api/admin/media/${encodeURIComponent(id)}/preview`;
+import { apiUrl } from '../../lib/apiUrl';
+
+export const previewUrl = (id: string) => apiUrl(`/api/admin/media/${encodeURIComponent(id)}/preview`);
