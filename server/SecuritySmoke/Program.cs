@@ -5,6 +5,20 @@ using Microsoft.AspNetCore.DataProtection;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Portfolio.Api.Admin;
+
+foreach (var (platform, input, expected) in new[] {
+    ("GitHub", "", true), ("Email", "dev+work@example.org", true),
+    ("Email", "mailto:x@example.org?bcc=x@example.org", false),
+    ("Phone", "tel:+91 98765 43210", true), ("Phone", "tel:123;ext=42", false),
+    ("WhatsApp", "+91 98765 43210", true), ("WhatsApp", "https://wa.me/919876543210", true),
+    ("WhatsApp", "https://whatsapp.com.example.org/", false),
+    ("Web", "javascript:alert(1)", false), ("Web", "https://user@example.org", false),
+    ("Web", "https://example.org/profile", true)
+}) {
+    if (SocialDestination.IsValid(platform, input) != expected) throw new Exception($"Invalid social validation result for {platform}");
+}
+Console.WriteLine("Social destination validation passed.");
 
 // RFC 6238 Appendix B: 59 seconds, SHA-1, eight-digit result 94287082;
 // the six-digit truncation is 287082.

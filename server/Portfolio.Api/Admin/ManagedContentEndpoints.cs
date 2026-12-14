@@ -17,7 +17,7 @@ public static class ManagedContentEndpoints
         ["skills"] = new("skills", [new("name",Required:true),new("description",Limit:5000),new("category_id","category"),new("media_id","image"),new("is_learning","bool"),new("display_order","int"),new("status","status",Required:true)]),
         ["certificates"] = new("achievements", [new("title",Limit:300,Required:true),new("description",Limit:5000),new("issuer",Limit:300),new("kind",Limit:100),new("earned_date","date"),new("expiration_date","date"),new("credential_id",Limit:300),new("verification_url","url",2048),new("detail",Limit:20000),new("outcomes",Limit:10000),new("associated_skills",Limit:5000),new("media_id","image"),new("pdf_id","pdf"),new("featured","bool"),new("display_order","int"),new("status","status",Required:true)]),
         ["contact"] = new("contact_settings", [new("heading",Required:true),new("description",Limit:2000),new("email","email",254),new("email_visible","bool"),new("phone","phone",100),new("phone_visible","bool"),new("whatsapp","phone",100),new("whatsapp_visible","bool"),new("location",Limit:300),new("location_visible","bool"),new("availability",Limit:300)],false,false),
-        ["social"] = new("social_links", [new("platform",Limit:100,Required:true),new("label",Required:true),new("url","url",2048,true),new("username"),new("icon",Limit:100),new("display_order","int"),new("status","status",Required:true),new("show_footer","bool")]),
+        ["social"] = new("social_links", [new("platform",Limit:100,Required:true),new("label",Required:true),new("url","social",2048),new("username"),new("icon",Limit:100),new("display_order","int"),new("status","status",Required:true),new("show_footer","bool")]),
         ["covers"] = new("projects", [new("title",Limit:300,Required:true),new("cover_id","image")],false,false),
         ["services"] = new("services", [new("title",Limit:300,Required:true),new("description",Limit:5000),new("media_id","image"),new("display_order","int"),new("status","status",Required:true)]),
         ["enquiries"] = new("contact_messages", [new("status","enquiry",Required:true),new("notes",Limit:5000)],false,true)
@@ -71,6 +71,8 @@ public static class ManagedContentEndpoints
                     if(!string.IsNullOrEmpty(text)) {
                         if(f.Kind=="status"&&text is not ("draft" or "published" or "archived"))return Results.BadRequest();
                         if(f.Kind=="enquiry"&&text is not ("New" or "Read" or "In Progress" or "Replied" or "Closed"))return Results.BadRequest();
+                        if(f.Kind=="social" && !SocialDestination.IsValid(body.RootElement.GetProperty("platform").GetString()!, text))
+                            return Results.BadRequest(new { error="Enter a valid destination for this platform or leave it blank." });
                         if(f.Kind=="url"&&(!Uri.TryCreate(text,UriKind.Absolute,out var url)||url.Scheme!="https"||!string.IsNullOrEmpty(url.UserInfo)))return Results.BadRequest(new{error="Use an HTTPS URL without credentials."});
                         if(f.Kind=="email"&&!new EmailAddressAttribute().IsValid(text))return Results.BadRequest();
                         if(f.Kind=="phone"&&text.Any(c=>!char.IsDigit(c)&&!"+()- .".Contains(c)))return Results.BadRequest();

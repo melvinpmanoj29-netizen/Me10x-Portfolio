@@ -31,6 +31,7 @@ export const definitions: Record<string, EditorDefinition> = {
     fields: [
       { key: 'name', label: 'Name', required: true },
       { key: 'category_id', label: 'Category', type: 'category' },
+      { key: 'media_id', label: 'Technology icon', type: 'image' },
       { key: 'is_learning', label: 'Currently learning', type: 'checkbox' },
       order,
       status,
@@ -73,7 +74,7 @@ export const definitions: Record<string, EditorDefinition> = {
     fields: [
       { key: 'platform', label: 'Platform', required: true, max: 100 },
       { key: 'label', label: 'Display label', required: true },
-      { key: 'url', label: 'HTTPS URL', type: 'url', required: true, max: 2048 },
+      { key: 'url', label: 'HTTPS URL', max: 2048 },
       order,
       status,
       { key: 'show_footer', label: 'Show in footer', type: 'checkbox' },

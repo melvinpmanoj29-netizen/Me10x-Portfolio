@@ -1,3 +1,5 @@
+import { socialKind } from './socialDestination';
+import type { SocialLink } from './contactService';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Clock, Github, Globe, Linkedin, Mail, MapPin, Phone } from 'lucide-react';
 import { useState } from 'react';
@@ -11,6 +13,9 @@ export function PlatformIcon({ platform, url }: { platform: string; url: string 
   const [loadedSource, setLoadedSource] = useState<string | null>(null);
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const normalized = resolved.slug;
+  const kind = socialKind(platform);
+  if (kind === 'email') return <Mail size={18} className="contact-social__fallback" aria-hidden="true" />;
+  if (kind === 'phone') return <Phone size={18} className="contact-social__fallback" aria-hidden="true" />;
   if (normalized === 'discord') {
     return <DiscordIcon />;
   }
@@ -36,11 +41,24 @@ export function PlatformIcon({ platform, url }: { platform: string; url: string 
   );
 }
 
+export function SocialItem({ link, footer = false }: { link: SocialLink; footer?: boolean }) {
+  const className = footer ? 'footer__link' : 'contact-social__link';
+  const content = <>
+    <PlatformIcon platform={link.platform} url={link.url} />
+    <span className={footer ? undefined : 'contact-social__label'}>{link.label}</span>
+  </>;
+  if (!link.url) return <span className={className}>{content}</span>;
+  return <a className={className} href={link.url} target={link.url.startsWith('https:') ? '_blank' : undefined} rel="noopener noreferrer">
+    {content}
+    {!footer && <ArrowUpRight size={15} className="contact-social__arrow" aria-hidden="true" />}
+  </a>;
+}
+
 export function ContactDetails() {
   const info = useQuery({ queryKey: ['contact-info'], queryFn: contactInfo });
   const links = useQuery({ queryKey: ['social-links'], queryFn: socialLinks });
   const item = info.data?.[0];
-  const validLinks = (links.data ?? []).filter((link) => link.url.startsWith('https://'));
+  const validLinks = links.data ?? [];
 
   return (
     <aside className="contact-details">
@@ -91,11 +109,7 @@ export function ContactDetails() {
           <ul className="contact-social__list">
             {validLinks.map((link) => (
               <li key={link.id}>
-                <a className="contact-social__link" href={link.url} target="_blank" rel="noopener noreferrer">
-                  <PlatformIcon platform={link.platform} url={link.url} />
-                  <span className="contact-social__label">{link.label}</span>
-                  <ArrowUpRight size={15} className="contact-social__arrow" aria-hidden="true" />
-                </a>
+                <SocialItem link={link} />
               </li>
             ))}
           </ul>
