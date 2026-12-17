@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Configuration;
+using System.Data.Common;
+using System.Net;
 using Portfolio.Api.Integrations;
 using System.Text;
 using Portfolio.Api.Data;
@@ -96,3 +99,129 @@ var pgSql = PortfolioDatabase.AdaptSql("SELECT CASE WHEN email_visible=1 THEN em
 if (pgSql.Contains("dbo.", StringComparison.Ordinal) || !pgSql.Contains("id=1", StringComparison.Ordinal) || !pgSql.Contains("enabled=TRUE", StringComparison.Ordinal) || !pgSql.Contains("email_visible=TRUE", StringComparison.Ordinal))
     throw new Exception($"PostgreSQL SQL adaptation failed: {pgSql}");
 Console.WriteLine("PostgreSQL provider resolution, pooling defaults, and SQL adaptation checks passed.");
+
+// GitHub sync sanitized diagnostics & secret non-disclosure regression tests.
+static void AssertContainsNone(string output, params string[] forbidden)
+{
+    foreach (var token in forbidden)
+    {
+        if (output.Contains(token, StringComparison.OrdinalIgnoreCase))
+            throw new Exception($"Sensitive fragment leaked into sanitized diagnostic output: {output}");
+    }
+}
+
+var missingCfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>()).Build();
+var missingPreflight = GitHubSyncDiagnostics.Preflight(missingCfg);
+if (missingPreflight.Ok || missingPreflight.Diagnostic is null ||
+    !missingPreflight.Summary.Contains("db_configured=False", StringComparison.Ordinal) ||
+    !missingPreflight.Summary.Contains("github_token_configured=False", StringComparison.Ordinal) ||
+    !missingPreflight.Diagnostic.Contains("stage=config-validation exception=InvalidOperationException", StringComparison.Ordinal))
+    throw new Exception("Preflight missing-config check failed.");
+
+var quotedUri = "\"postgresql://secretuser:SuperSecretPass99!@ep-demo.aws.neon.tech/neondb\"";
+var badUriCfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+{
+    ["Database:Provider"] = "PostgreSql",
+    ["ConnectionStrings:Portfolio"] = quotedUri,
+    ["GitHub:Token"] = "ghp_SecretTokenXYZ"
+}).Build();
+var badUriPreflight = GitHubSyncDiagnostics.Preflight(badUriCfg);
+if (badUriPreflight.Ok || badUriPreflight.Diagnostic is null ||
+    !badUriPreflight.Diagnostic.Contains("stage=config-validation", StringComparison.Ordinal))
+    throw new Exception("Preflight malformed-URI check failed.");
+AssertContainsNone(badUriPreflight.Summary + "\n" + badUriPreflight.Diagnostic,
+    "secretuser", "SuperSecretPass99", "ep-demo", "neondb", "ghp_SecretTokenXYZ");
+
+var hashPasswordUri = "postgresql://secretuser:Super#Secret99@ep-demo.aws.neon.tech/neondb?sslmode=require";
+var hashUriCfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+{
+    ["Database:Provider"] = "PostgreSql",
+    ["ConnectionStrings:Portfolio"] = hashPasswordUri,
+    ["GitHub:Token"] = "ghp_SecretTokenXYZ"
+}).Build();
+var hashUriPreflight = GitHubSyncDiagnostics.Preflight(hashUriCfg);
+if (hashUriPreflight.Ok || hashUriPreflight.Diagnostic is null ||
+    !hashUriPreflight.Diagnostic.Contains("stage=config-validation exception=UriFormatException", StringComparison.Ordinal))
+    throw new Exception($"Preflight unescaped-fragment check failed: {hashUriPreflight.Diagnostic}");
+AssertContainsNone(hashUriPreflight.Summary + "\n" + hashUriPreflight.Diagnostic,
+    "secretuser", "Super#Secret99", "ep-demo", "neondb", "ghp_SecretTokenXYZ");
+
+var emptyHostCfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+{
+    ["Database:Provider"] = "PostgreSql",
+    ["ConnectionStrings:Portfolio"] = "postgresql:///secret_db_name?sslmode=require",
+    ["GitHub:Token"] = "ghp_SecretTokenXYZ"
+}).Build();
+var emptyHostPreflight = GitHubSyncDiagnostics.Preflight(emptyHostCfg);
+if (emptyHostPreflight.Ok || emptyHostPreflight.Diagnostic is null ||
+    !emptyHostPreflight.Diagnostic.Contains("stage=config-validation exception=FormatException", StringComparison.Ordinal))
+    throw new Exception($"Preflight empty-host check failed: {emptyHostPreflight.Diagnostic}");
+AssertContainsNone(emptyHostPreflight.Summary + "\n" + emptyHostPreflight.Diagnostic,
+    "secret_db_name", "ghp_SecretTokenXYZ");
+
+var validCfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+{
+    ["Database:Provider"] = "PostgreSql",
+    ["ConnectionStrings:Portfolio"] = "postgresql://syncuser:TopSecretPass42@ep-demo-direct.ap-southeast-1.aws.neon.tech/neondb?sslmode=require",
+    ["GitHub:Token"] = "ghp_ValidSecretToken12345"
+}).Build();
+var validPreflight = GitHubSyncDiagnostics.Preflight(validCfg);
+if (!validPreflight.Ok || validPreflight.Diagnostic is not null ||
+    !validPreflight.Summary.Contains("db_configured=True provider=PostgreSql provider_configured=True tls_required=True github_token_configured=True", StringComparison.Ordinal))
+    throw new Exception($"Preflight valid-config check failed: {validPreflight.Summary}");
+AssertContainsNone(validPreflight.Summary, "syncuser", "TopSecretPass42", "ep-demo-direct", "neondb", "ghp_ValidSecretToken12345");
+
+var secretMsgEx = new InvalidOperationException(
+    "Failed connecting postgresql://admin:SecretPwd123@host/db Bearer ghp_LeakyToken",
+    new HttpRequestException("Response body: {\"secret\":\"BodySecretValue\"}", null, HttpStatusCode.Unauthorized));
+var diagSecret = GitHubSyncDiagnostics.Format(GitHubSyncStage.DbConnect, secretMsgEx);
+if (diagSecret != "stage=db-connect exception=InvalidOperationException http_status=401")
+    throw new Exception($"Unexpected formatted diagnostic: {diagSecret}");
+AssertContainsNone(diagSecret, "SecretPwd123", "ghp_LeakyToken", "BodySecretValue", "host/db", "admin");
+
+var fakeDbEx = new TestDbError("permission denied for table integration_settings password=LeakDbSecret", "42501");
+var diagDb = GitHubSyncDiagnostics.Format(GitHubSyncStage.LeaseAcquire, fakeDbEx);
+if (diagDb != "stage=lease-acquire exception=TestDbError sqlstate=42501")
+    throw new Exception($"Unexpected DB diagnostic: {diagDb}");
+AssertContainsNone(diagDb, "LeakDbSecret", "integration_settings", "permission denied");
+
+var unsafeSqlStateEx = new TestDbError("leaky message", "BAD_ST!");
+var diagBadState = GitHubSyncDiagnostics.Format(GitHubSyncStage.ReadSettings, unsafeSqlStateEx);
+if (diagBadState != "stage=read-settings exception=TestDbError")
+    throw new Exception($"Unsafe SQLSTATE was not rejected: {diagBadState}");
+
+var syncFailDiag = GitHubSyncDiagnostics.Format(GitHubSyncStage.GitHubAuthGraphQl, new GitHubSync.SyncFailure("Sensitive body", 429));
+if (syncFailDiag != "stage=github-auth-graphql exception=SyncFailure http_status=429")
+    throw new Exception($"Unexpected SyncFailure diagnostic: {syncFailDiag}");
+AssertContainsNone(syncFailDiag, "Sensitive body");
+
+var allStages = new[]
+{
+    GitHubSyncStage.ConfigValidation, GitHubSyncStage.DependencyResolution, GitHubSyncStage.DbConnect,
+    GitHubSyncStage.LeaseAcquire, GitHubSyncStage.ReadSettings, GitHubSyncStage.InitImport,
+    GitHubSyncStage.GitHubAuthGraphQl, GitHubSyncStage.PersistHistory, GitHubSyncStage.RecordFailure, GitHubSyncStage.LeaseRelease
+};
+foreach (var s in allStages)
+{
+    if (!GitHubSyncDiagnostics.Format(s, new InvalidOperationException("hidden")).StartsWith($"stage={s} ", StringComparison.Ordinal))
+        throw new Exception($"Stage identifier was not preserved: {s}");
+}
+
+var aggEx = new AggregateException(
+    new GitHubSyncStageException(GitHubSyncStage.PersistHistory, new TestDbError("persist secret", "42501")),
+    new GitHubSyncStageException(GitHubSyncStage.RecordFailure, new TestDbError("record secret", "25P02")),
+    new GitHubSyncStageException(GitHubSyncStage.LeaseRelease, new TestDbError("lease secret", "08006")));
+var aggLines = GitHubSyncDiagnostics.FormatAll(GitHubSyncStage.DependencyResolution, aggEx);
+if (aggLines.Count != 3 ||
+    aggLines[0] != "stage=persist-history exception=TestDbError sqlstate=42501" ||
+    aggLines[1] != "stage=record-failure exception=TestDbError sqlstate=25P02" ||
+    aggLines[2] != "stage=lease-release exception=TestDbError sqlstate=08006")
+    throw new Exception($"Aggregate failure preservation check failed: {string.Join(" | ", aggLines)}");
+AssertContainsNone(string.Join("\n", aggLines), "persist secret", "record secret", "lease secret");
+
+Console.WriteLine("GitHub sync preflight & sanitized diagnostic regression tests passed.");
+
+sealed class TestDbError(string message, string sqlState) : DbException(message)
+{
+    public override string SqlState => sqlState;
+}

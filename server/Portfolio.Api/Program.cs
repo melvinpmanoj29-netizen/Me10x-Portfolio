@@ -36,14 +36,48 @@ if (builder.Configuration.GetValue("Email:ProcessQueue",true))
 builder.Services.AddSingleton<GitHubSync>();
 if (args is ["--github-sync"])
 {
-    await using var runner = builder.Build();
+    var preflight = GitHubSyncDiagnostics.Preflight(builder.Configuration);
+    Console.WriteLine(preflight.Summary);
+    if (!preflight.Ok)
+    {
+        if (preflight.Diagnostic is not null) Console.Error.WriteLine($"[github-sync] {preflight.Diagnostic}");
+        Console.Error.WriteLine("Sync unavailable");
+        Environment.ExitCode = 1;
+        return;
+    }
+
+    var cliStage = GitHubSyncStage.DependencyResolution;
     try
     {
-        var outcome = await runner.Services.GetRequiredService<GitHubSync>().Run(false,CancellationToken.None);
+        await using var runner = builder.Build();
+        var sync = runner.Services.GetRequiredService<GitHubSync>();
+        var outcome = await sync.Run(false, CancellationToken.None, line => Console.Error.WriteLine($"[github-sync] {line}"));
         Console.WriteLine(outcome);
         if (outcome is not ("Updated" or "Busy")) Environment.ExitCode = 1;
     }
-    catch { Console.Error.WriteLine("Sync unavailable"); Environment.ExitCode = 1; }
+    catch (GitHubSyncStageException stageEx)
+    {
+        if (!stageEx.AlreadyLogged)
+            Console.Error.WriteLine($"[github-sync] {GitHubSyncDiagnostics.Format(stageEx.Stage, stageEx)}");
+        Console.Error.WriteLine("Sync unavailable");
+        Environment.ExitCode = 1;
+    }
+    catch (AggregateException aggEx)
+    {
+        foreach (var inner in aggEx.Flatten().InnerExceptions)
+        {
+            if (inner is GitHubSyncStageException { AlreadyLogged: true }) continue;
+            Console.Error.WriteLine($"[github-sync] {GitHubSyncDiagnostics.Format(cliStage, inner)}");
+        }
+        Console.Error.WriteLine("Sync unavailable");
+        Environment.ExitCode = 1;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"[github-sync] {GitHubSyncDiagnostics.Format(cliStage, ex)}");
+        Console.Error.WriteLine("Sync unavailable");
+        Environment.ExitCode = 1;
+    }
     return;
 }
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
