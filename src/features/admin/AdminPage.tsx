@@ -6,6 +6,7 @@ import { clearAdminEntry } from '../auth/adminEntry';
 import {
   achievements, adminProjects, educationItems, experiences, logout, mediaItems, skills, upload,
 } from './adminService';
+import { Integrations } from './Integrations';
 import { ManagedEditor } from './ManagedEditor';
 import { MediaList } from './MediaList';
 import { PortraitEditor } from './PortraitEditor';
@@ -26,7 +27,7 @@ type SectionKey =
   | 'achievements'
   | 'experience'
   | 'media'
-  | 'settings' | 'contact' | 'social' | 'enquiries' | 'services';
+  | 'integrations' | 'settings' | 'contact' | 'social' | 'enquiries' | 'services';
 
 const navItems: { key: SectionKey; label: string }[] = [
   { key: 'dashboard', label: 'Dashboard' },
@@ -40,6 +41,7 @@ const navItems: { key: SectionKey; label: string }[] = [
   { key: 'social', label: 'Social links' },
   { key: 'enquiries', label: 'Enquiries' },
   { key: 'services', label: 'Services' },
+  { key: 'integrations', label: 'GitHub & notifications' },
   { key: 'settings', label: 'Settings' },
 ];
 
@@ -47,7 +49,7 @@ export default function AdminPage() {
   const client = useQueryClient();
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [active, setActive] = useState<SectionKey>('dashboard');
+  const [active, setActive] = useState<SectionKey>(window.location.pathname==='/admin/enquiries'?'enquiries':'dashboard');
   const [file, setFile] = useState<File | null>(null);
   const [alt, setAlt] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -192,6 +194,7 @@ export default function AdminPage() {
 
           {active === 'skills' && <><ManagedEditor kind="skills" /><ManagedEditor kind="categories" /></>}
           {active === 'achievements' && <ManagedEditor kind="certificates" />}
+          {active==='integrations' && <Integrations />}
           {['contact','social','enquiries','services'].includes(active) && <ManagedEditor key={active} kind={active} />}
 
           {active === 'experience' && (

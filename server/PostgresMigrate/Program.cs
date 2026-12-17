@@ -12,11 +12,12 @@ using PostgresMigrate;
 //   dotnet run --project server/PostgresMigrate -- --dry-run
 //   dotnet run --project server/PostgresMigrate -- --transfer
 //   dotnet run --project server/PostgresMigrate -- --verify
+//   dotnet run --project server/PostgresMigrate -- --audit
 //   dotnet run --project server/PostgresMigrate -- --self-test
 
-if (args.Length != 1 || args[0] is not ("--migrate" or "--transfer" or "--dry-run" or "--verify" or "--self-test"))
+if (args.Length != 1 || args[0] is not ("--migrate" or "--transfer" or "--dry-run" or "--verify" or "--audit" or "--self-test"))
 {
-    Console.Error.WriteLine("Usage: dotnet run --project server/PostgresMigrate -- [--migrate | --dry-run | --transfer | --verify | --self-test]");
+    Console.Error.WriteLine("Usage: dotnet run --project server/PostgresMigrate -- [--migrate | --dry-run | --transfer | --verify | --audit | --self-test]");
     return 1;
 }
 
@@ -25,7 +26,13 @@ var mode = args[0];
 if (mode == "--self-test")
 {
     MediaIntegrityVerifier.RunRegressionTests();
+    SchemaTransferPlanner.RunRegressionTests();
     return 0;
+}
+
+if (mode == "--audit")
+{
+    return await NeonAuditRunner.RunAsync(ResolveMigrationsDir());
 }
 
 static string ResolveMigrationsDir()
@@ -93,7 +100,7 @@ if (mode == "--migrate")
     {
         var name = Path.GetFileName(file);
         var sql = await File.ReadAllTextAsync(file);
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql)));
+        var hash = MediaIntegrityVerifier.ComputeMigrationSha256(sql);
 
         await using var tx = await pg.BeginTransactionAsync();
         string? existingHash;
@@ -133,53 +140,13 @@ if (mode == "--migrate")
 var sourceCs = ResolveSourceConnection();
 var pgCs = ResolveTargetConnection();
 
-TableSpec[] tables =
-[
-    new("media_assets", ["id", "original_name", "mime_type", "alt_text", "content", "status", "created_at"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.String, DbType.Binary, DbType.String, DbType.DateTimeOffset], "id"),
-    new("skill_categories", ["id", "name", "description", "display_order", "status"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.Int32, DbType.String], "id"),
-    new("public_profile", ["id", "full_name", "brand_name", "headline", "tagline", "bio", "availability", "status", "portrait_media_id", "portrait_alt", "portrait_visible", "portrait_position_x", "portrait_position_y", "portrait_layout", "resume_media_id"],
-        [DbType.Int32, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.Guid, DbType.String, DbType.Boolean, DbType.Int16, DbType.Int16, DbType.String, DbType.Guid], "id"),
-    new("site_sections", ["section_key", "title", "description", "enabled", "display_order"],
-        [DbType.String, DbType.String, DbType.String, DbType.Boolean, DbType.Int32], "section_key"),
-    new("skills", ["id", "name", "description", "is_learning", "status", "display_order", "category_id", "media_id"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.Boolean, DbType.String, DbType.Int32, DbType.Guid, DbType.Guid], "id"),
-    new("achievements", ["id", "title", "description", "status", "display_order", "media_id", "issuer", "kind", "earned_date", "expiration_date", "credential_id", "verification_url", "detail", "outcomes", "associated_skills", "pdf_id", "featured"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.String, DbType.Int32, DbType.Guid, DbType.String, DbType.String, DbType.Date, DbType.Date, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.Guid, DbType.Boolean], "id"),
-    new("experiences", ["id", "title", "organisation", "description", "status", "display_order"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.String, DbType.String, DbType.Int32], "id"),
-    new("education", ["id", "qualification", "institution", "description", "status", "display_order"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.String, DbType.String, DbType.Int32], "id"),
-    new("services", ["id", "title", "description", "status", "display_order", "media_id"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.String, DbType.Int32, DbType.Guid], "id"),
-    new("projects", ["id", "title", "slug", "short_description", "overview", "problem_statement", "solution", "contributions", "architecture", "challenges", "lessons_learned", "project_type", "project_state", "repository_url", "live_demo_url", "status", "featured", "display_order", "deleted_at", "seo_title", "seo_description", "cover_id"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.Boolean, DbType.Int32, DbType.DateTimeOffset, DbType.String, DbType.String, DbType.Guid], "id"),
-    new("project_features", ["id", "project_id", "content", "display_order"],
-        [DbType.Guid, DbType.Guid, DbType.String, DbType.Int32], "id"),
-    new("project_technologies", ["project_id", "name"],
-        [DbType.Guid, DbType.String], "project_id"),
-    new("project_media", ["project_id", "media_id", "display_order"],
-        [DbType.Guid, DbType.Guid, DbType.Int32], "project_id"),
-    new("contact_settings", ["id", "heading", "description", "email", "email_visible", "phone", "phone_visible", "whatsapp", "whatsapp_visible", "location", "location_visible", "availability"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.String, DbType.Boolean, DbType.String, DbType.Boolean, DbType.String, DbType.Boolean, DbType.String, DbType.Boolean, DbType.String], "id"),
-    new("contact_messages", ["id", "name", "email", "service", "description", "budget", "deadline", "created_at", "status", "notes"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.Date, DbType.DateTimeOffset, DbType.String, DbType.String], "id"),
-    new("contact_challenges", ["id", "created_at"],
-        [DbType.Guid, DbType.DateTimeOffset], "id"),
-    new("social_links", ["id", "platform", "label", "url", "username", "icon", "display_order", "status", "show_footer"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.String, DbType.String, DbType.String, DbType.Int32, DbType.String, DbType.Boolean], "id"),
-    new("admin_users", ["id", "email", "password_hash", "enabled", "session_version", "failed_attempts", "locked_until", "mfa_secret_protected", "mfa_confirmed", "mfa_last_counter"],
-        [DbType.Guid, DbType.String, DbType.String, DbType.Boolean, DbType.Int32, DbType.Int32, DbType.DateTimeOffset, DbType.Binary, DbType.Boolean, DbType.Int64], "id"),
-    new("admin_recovery_codes", ["id", "admin_user_id", "code_hash", "used_at", "created_at"],
-        [DbType.Guid, DbType.Guid, DbType.Binary, DbType.DateTimeOffset, DbType.DateTimeOffset], "id")
-];
-
 await using var sqlDb = new SqlConnection(sourceCs);
 await sqlDb.OpenAsync();
 
 await using var pgDb = new NpgsqlConnection(pgCs);
 await pgDb.OpenAsync();
+
+var tables = await SchemaTransferPlanner.ResolveTablesAsync(sqlDb, pgDb);
 
 static async Task<bool> VerifyCountsAndMediaAsync(SqlConnection src, NpgsqlConnection dst, TableSpec[] specs, NpgsqlTransaction? tx = null)
 {
@@ -350,5 +317,3 @@ static NpgsqlTypes.NpgsqlDbType ToNpgsqlDbType(DbType type) => type switch
     DbType.DateTimeOffset => NpgsqlTypes.NpgsqlDbType.TimestampTz,
     _ => NpgsqlTypes.NpgsqlDbType.Text
 };
-
-internal sealed record TableSpec(string Name, string[] Columns, DbType[] Types, string KeyColumn);

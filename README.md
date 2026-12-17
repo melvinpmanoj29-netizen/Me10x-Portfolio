@@ -1,6 +1,6 @@
 # ME10X portfolio
 
-React and Vite public portfolio with an ASP.NET Core API and SQL Server content store. The public site includes project galleries, résumé downloads, dynamic search metadata and an optional profile portrait. Administrator access is experimental and remains disabled outside the Testing environment.
+React and Vite public portfolio with an ASP.NET Core API and a Neon PostgreSQL production content store. The public site includes project galleries, résumé downloads, dynamic search metadata and an optional profile portrait. Administrators sign in with email and password using server-managed sessions. See [security](docs/SECURITY.md).
 
 Copy `.env.example` to `.env` and configure the public site URL, API URL and Turnstile site key. Install frontend dependencies with `npm install` and start the frontend with `npm run dev`. Configure the API and apply SQL Server migrations as described in [server/README.md](server/README.md). See [deployment instructions](docs/DEPLOYMENT.md) for public routing and SEO configuration.
 

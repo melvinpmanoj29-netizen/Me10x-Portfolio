@@ -9,7 +9,6 @@ dist/
 coverage/
 playwright-report/
 test-results/
-supabase/.temp/
 server/**/bin/
 server/**/obj/
 server/**/publish/

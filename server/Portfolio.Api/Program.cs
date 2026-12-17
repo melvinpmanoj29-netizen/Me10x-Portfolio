@@ -1,8 +1,8 @@
+using Portfolio.Api.Integrations;
 using System.Data;
 using System.Data.Common;
 using System.Text.Json;
 using System.Threading.RateLimiting;
-using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -25,6 +25,27 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddProblemDetails();
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<PortfolioDatabase>();
+builder.Services.AddHttpClient("integrations", c => c.Timeout = TimeSpan.FromSeconds(15))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+    .RedactLoggedHeaders(_ => true);
+builder.Services.AddSingleton<MailSettings>();
+builder.Services.AddSingleton<IEmailSender,Brevo>();
+builder.Services.AddSingleton<MailWorker>();
+if (builder.Configuration.GetValue("Email:ProcessQueue",true))
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<MailWorker>());
+builder.Services.AddSingleton<GitHubSync>();
+if (args is ["--github-sync"])
+{
+    await using var runner = builder.Build();
+    try
+    {
+        var outcome = await runner.Services.GetRequiredService<GitHubSync>().Run(false,CancellationToken.None);
+        Console.WriteLine(outcome);
+        if (outcome is not ("Updated" or "Busy")) Environment.ExitCode = 1;
+    }
+    catch { Console.Error.WriteLine("Sync unavailable"); Environment.ExitCode = 1; }
+    return;
+}
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
@@ -77,7 +98,6 @@ else if (builder.Configuration.GetValue<bool>("Security:PersistKeysToDatabase"))
         new ConfigureOptions<KeyManagementOptions>(opts =>
             opts.XmlRepository = new DatabaseXmlRepository(sp.GetRequiredService<PortfolioDatabase>(), sp.GetRequiredService<IConfiguration>()["Security:DataProtectionKey"])));
 }
-builder.Services.AddSingleton<MfaSecrets>();
 var crossOriginProduction = !builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("Testing");
 var cookieSameSite = crossOriginProduction ? SameSiteMode.None : SameSiteMode.Strict;
 var cookieSecurePolicy = crossOriginProduction ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
@@ -405,6 +425,7 @@ app.MapPut("/api/admin/media/{id:guid}/status", async (Guid id, MediaStatusReque
     return await command.ExecuteNonQueryAsync(ct) == 1 ? Results.NoContent() : Results.NotFound();
 }).RequireAuthorization(policy => policy.RequireRole("Admin"));
 app.MapAdminContentEndpoints();
+app.MapIntegrations();
 app.MapManagedContent();
 
 // Only predefined SQL statements are exposed; caller input is never used as SQL identifiers.
@@ -415,17 +436,25 @@ var queries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     ["skills"] = "SELECT s.id,s.name,s.description,s.is_learning,c.name AS category,m.id AS media_id FROM dbo.skills s LEFT JOIN dbo.media_assets m ON m.id=s.media_id AND m.status='published' AND m.mime_type IN ('image/jpeg','image/png','image/webp') LEFT JOIN dbo.skill_categories c ON c.id=s.category_id WHERE s.status='published' AND (s.category_id IS NULL OR c.status='published') ORDER BY c.display_order,s.display_order,s.name",
     ["achievements"] = "SELECT a.id,a.title,a.description,a.issuer,a.kind,a.earned_date,a.expiration_date,a.credential_id,a.verification_url,a.detail,a.outcomes,a.associated_skills,a.featured,CASE WHEN pdf.status='published' THEN a.pdf_id END AS pdf_id,CASE WHEN m.status='published' AND m.mime_type IN ('image/jpeg','image/png','image/webp') THEN a.media_id ELSE NULL END AS media_id,m.alt_text AS media_alt FROM dbo.achievements a LEFT JOIN dbo.media_assets pdf ON pdf.id=a.pdf_id LEFT JOIN dbo.media_assets m ON m.id=a.media_id WHERE a.status='published' ORDER BY a.display_order",
     ["experiences"] = "SELECT id,title,organisation,description FROM dbo.experiences WHERE status='published' ORDER BY display_order",
-    ["education"] = "SELECT id,qualification,institution,description FROM dbo.education WHERE status='published' ORDER BY display_order",
+    ["education"] = """
+        SELECT id,qualification,institution,description,
+            CASE WHEN show_cgpa=1 THEN cgpa END AS cgpa,
+            CASE WHEN show_cgpa=1 AND cgpa IS NOT NULL THEN cgpa_scale END AS cgpa_scale,
+            CASE WHEN show_cgpa=1 AND cgpa IS NOT NULL THEN cgpa_semester END AS cgpa_semester,
+            CASE WHEN show_cgpa=1 AND show_cgpa_updated_date=1 AND cgpa IS NOT NULL THEN cgpa_updated_at END AS cgpa_updated_at
+        FROM dbo.education WHERE status='published' ORDER BY display_order
+        """,
     ["services"] = "SELECT s.id,s.title,s.description,CASE WHEN m.status='published' THEN s.media_id END AS media_id,CASE WHEN m.status='published' THEN m.alt_text END AS media_alt FROM dbo.services s LEFT JOIN dbo.media_assets m ON m.id=s.media_id WHERE s.status='published' ORDER BY s.display_order",
     ["profile"] = "SELECT p.full_name,p.brand_name,p.headline,p.tagline,p.bio,p.availability,CASE WHEN p.portrait_visible=1 AND m.status='published' AND m.mime_type IN ('image/jpeg','image/png','image/webp') THEN p.portrait_media_id ELSE NULL END AS portrait_media_id,p.portrait_alt,p.portrait_visible,p.portrait_position_x,p.portrait_position_y,p.portrait_layout FROM dbo.public_profile p LEFT JOIN dbo.media_assets m ON m.id=p.portrait_media_id WHERE p.status='published'",
-    ["sections"] = "SELECT section_key,title,description,display_order FROM dbo.site_sections WHERE enabled=1 ORDER BY display_order",
+    ["sections"] = "SELECT section_key,title,description,display_order FROM dbo.site_sections WHERE enabled=1 UNION ALL SELECT 'github',heading,summary,display_order FROM dbo.integration_settings WHERE visible=1 ORDER BY display_order",
     ["projects"] = "SELECT CASE WHEN cover.status='published' THEN p.cover_id END AS cover_id,CASE WHEN cover.status='published' THEN cover.alt_text END AS cover_alt,p.id,title,slug,short_description,overview,problem_statement,solution,contributions,architecture,challenges,lessons_learned,project_type,project_state,repository_url,live_demo_url,seo_title,seo_description,p.status,featured,display_order FROM dbo.projects p LEFT JOIN dbo.media_assets cover ON cover.id=p.cover_id WHERE p.status='published' AND deleted_at IS NULL ORDER BY display_order",
     ["project-features"] = "SELECT f.project_id,f.content FROM dbo.project_features f JOIN dbo.projects p ON p.id=f.project_id WHERE p.status='published' AND p.deleted_at IS NULL ORDER BY f.display_order",
     ["project-technologies"] = "SELECT t.project_id,t.name FROM dbo.project_technologies t JOIN dbo.projects p ON p.id=t.project_id WHERE p.status='published' AND p.deleted_at IS NULL ORDER BY t.name",
     ["project-media"] = "SELECT pm.project_id,pm.media_id,m.alt_text FROM dbo.project_media pm JOIN dbo.projects p ON p.id=pm.project_id JOIN dbo.media_assets m ON m.id=pm.media_id WHERE p.status='published' AND p.deleted_at IS NULL AND m.status='published' AND m.mime_type IN ('image/jpeg','image/png','image/webp') AND LEN(LTRIM(RTRIM(COALESCE(m.alt_text,''))))>0 ORDER BY pm.display_order,pm.media_id",
 };
-app.MapGet("/api/content/{section}", async (string section, PortfolioDatabase database, CancellationToken cancellationToken) =>
+app.MapGet("/api/content/{section}", async (string section, HttpContext context, PortfolioDatabase database, CancellationToken cancellationToken) =>
 {
+    if (section == "education") context.Response.Headers.CacheControl = "no-store";
     if (!queries.TryGetValue(section, out var sql)) return Results.NotFound();
     if (!database.IsConfigured) return Results.Problem("Content is temporarily unavailable.", statusCode: 503);
     await using var connection = await database.OpenConnectionAsync(cancellationToken);
@@ -557,9 +586,9 @@ app.MapGet("/api/contact/challenge", async (HttpContext context, PortfolioDataba
     }
     context.Response.Headers.CacheControl="no-store";return Results.Ok(new {local=true,token=id.ToString()});
 }).RequireRateLimiting("contact-challenge");
-app.MapPost("/api/contact", async (ContactRequest request, HttpContext context, IConfiguration config, PortfolioDatabase database, IHttpClientFactory clients, CancellationToken ct) =>
+app.MapPost("/api/contact", async (ContactRequest request, MailWorker mail, HttpContext context, IConfiguration config, PortfolioDatabase database, IHttpClientFactory clients, CancellationToken ct) =>
 {
-    if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 120 || string.IsNullOrWhiteSpace(request.Email) || request.Email.Length > 254 || !new EmailAddressAttribute().IsValid(request.Email) || string.IsNullOrWhiteSpace(request.Description) || request.Description.Trim().Length < 10 || request.Description.Length > 5000 || request.Service?.Length > 200 || request.Budget?.Length > 100 || string.IsNullOrWhiteSpace(request.Token) || request.Token.Length > 2048) return Results.BadRequest();
+    if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 120 || string.IsNullOrWhiteSpace(request.Email) || request.Email.Length > 254 || !MailSettings.Valid(request.Email) || request.Name.Any(char.IsControl) || request.Service?.Any(char.IsControl)==true || string.IsNullOrWhiteSpace(request.Description) || request.Description.Trim().Length < 10 || request.Description.Length > 5000 || request.Service?.Length > 200 || request.Budget?.Length > 100 || string.IsNullOrWhiteSpace(request.Token) || request.Token.Length > 2048) return Results.BadRequest();
     if(!string.IsNullOrEmpty(request.Website))return Results.BadRequest();
     if (!database.IsConfigured) return Results.StatusCode(503);
     var local=app.Environment.IsDevelopment() && context.Connection.RemoteIpAddress is {} ip && System.Net.IPAddress.IsLoopback(ip);
@@ -579,14 +608,28 @@ app.MapPost("/api/contact", async (ContactRequest request, HttpContext context, 
         PortfolioDatabase.AddParam(consume, "@id", DbType.Guid, challenge);
         if(await consume.ExecuteNonQueryAsync(ct)!=1)return Results.BadRequest();
     }
-    await using var command = PortfolioDatabase.CreateCommand(connection, "INSERT INTO dbo.contact_messages (name,email,service,description,budget,deadline) VALUES (@name,@email,@service,@description,@budget,@deadline)", transaction);
+    await using var duplicate = Store.Sql(connection,transaction,"""
+        SELECT count(*) FROM dbo.contact_messages WHERE lower(email)=lower(@email) AND name=@name
+        AND description=@body AND created_at>=DATEADD(minute,-15,SYSUTCDATETIME())
+        AND coalesce(service,'')=@service AND coalesce(budget,'')=@budget
+        AND ((deadline=@date AND @none<>@yes) OR (deadline IS NULL AND @none=@yes))
+        """,("email",request.Email),("name",request.Name.Trim()),("body",request.Description.Trim()),("service",request.Service??""),
+        ("budget",request.Budget??""),("date",request.Deadline??new DateOnly(1900,1,1)),("none",request.Deadline==null),("yes",true));
+    if(Convert.ToInt64(await duplicate.ExecuteScalarAsync(ct))>0) { await transaction.CommitAsync(ct); return Results.NoContent(); }
+    var enquiryId = Guid.NewGuid();
+    await using var command = PortfolioDatabase.CreateCommand(connection, "INSERT INTO dbo.contact_messages (id,name,email,service,description,budget,deadline) VALUES (@id,@name,@email,@service,@description,@budget,@deadline)", transaction);
+    PortfolioDatabase.AddParam(command, "@id", DbType.Guid, enquiryId);
     PortfolioDatabase.AddParam(command, "@name", DbType.String, request.Name.Trim(), 120);
     PortfolioDatabase.AddParam(command, "@email", DbType.String, request.Email.Trim(), 254);
     PortfolioDatabase.AddParam(command, "@service", DbType.String, request.Service, 200);
     PortfolioDatabase.AddParam(command, "@description", DbType.String, request.Description.Trim());
     PortfolioDatabase.AddParam(command, "@budget", DbType.String, request.Budget, 100);
     PortfolioDatabase.AddParam(command, "@deadline", DbType.Date, request.Deadline is { } dl ? (connection is Npgsql.NpgsqlConnection ? dl : dl.ToDateTime(TimeOnly.MinValue)) : null);
-    await command.ExecuteNonQueryAsync(ct); await transaction.CommitAsync(ct); return Results.NoContent();
+    await command.ExecuteNonQueryAsync(ct);
+    await mail.Queue(connection,transaction,enquiryId,ct);
+    await transaction.CommitAsync(ct);
+    mail.Signal();
+    return Results.NoContent();
 }).RequireRateLimiting("contact");
 app.MapFallback(async (HttpContext context, IConfiguration config, CancellationToken ct) =>
 {

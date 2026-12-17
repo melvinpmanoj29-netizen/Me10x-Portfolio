@@ -321,21 +321,32 @@ public static partial class AdminContentEndpoints
         {
             if (!database.IsConfigured) return Results.StatusCode(503);
             await using var db = await database.OpenConnectionAsync(ct);
-            await using var cmd = PortfolioDatabase.CreateCommand(db, "SELECT id,qualification,institution,description,status,display_order FROM dbo.education ORDER BY display_order,id");
+            await using var cmd = PortfolioDatabase.CreateCommand(db, "SELECT id,qualification,institution,description,status,display_order,cgpa,cgpa_scale,cgpa_semester,show_cgpa,show_cgpa_updated_date,cgpa_updated_at FROM dbo.education ORDER BY display_order,id");
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             var items = new List<object>();
-            while (await reader.ReadAsync(ct)) items.Add(new { id = reader.GetGuid(0), qualification = reader.GetString(1), institution = reader.GetString(2), description = reader.IsDBNull(3) ? null : reader.GetString(3), status = reader.GetString(4), displayOrder = reader.GetInt32(5) });
+            while (await reader.ReadAsync(ct)) items.Add(new { id = reader.GetGuid(0), qualification = reader.GetString(1), institution = reader.GetString(2),
+                description = reader.IsDBNull(3) ? null : reader.GetString(3), status = reader.GetString(4), displayOrder = reader.GetInt32(5),
+                cgpa = reader.IsDBNull(6) ? (decimal?)null : reader.GetDecimal(6), cgpaScale = reader.GetDecimal(7),
+                cgpaSemester = reader.IsDBNull(8) ? (int?)null : reader.GetInt32(8), showCgpa = reader.GetBoolean(9),
+                showCgpaUpdatedDate = reader.GetBoolean(10),
+                cgpaUpdatedAt = reader.IsDBNull(11) ? (DateTime?)null : DateTime.SpecifyKind(reader.GetDateTime(11),DateTimeKind.Utc) });
             return Results.Ok(items);
         }));
 
         RequireAdmin(app.MapPost("/api/admin/education", async (EducationRequest item, HttpContext context, PortfolioDatabase database, IAntiforgery antiforgery, CancellationToken ct) =>
         {
             if (!await ValidateCsrfAsync(context, antiforgery)) return Results.BadRequest();
-            if (string.IsNullOrWhiteSpace(item.Qualification) || item.Qualification.Trim().Length > 300 || string.IsNullOrWhiteSpace(item.Institution) || item.Institution.Trim().Length > 300 || item.Description?.Length > 5000 || !IsValidStatus(item.Status)) return Results.BadRequest();
+            if (!item.ValidPerformance() || string.IsNullOrWhiteSpace(item.Qualification) || item.Qualification.Trim().Length > 300 || string.IsNullOrWhiteSpace(item.Institution) || item.Institution.Trim().Length > 300 || item.Description?.Length > 5000 || !IsValidStatus(item.Status)) return Results.BadRequest();
             if (!database.IsConfigured) return Results.StatusCode(503);
             var id = Guid.NewGuid();
             await using var db = await database.OpenConnectionAsync(ct);
-            await using var cmd = PortfolioDatabase.CreateCommand(db, "INSERT INTO dbo.education(id,qualification,institution,description,status,display_order) VALUES (@id,@qual,@inst,@desc,@status,@order)");
+            await using var cmd = PortfolioDatabase.CreateCommand(db, """
+                INSERT INTO dbo.education(id,qualification,institution,description,status,display_order,
+                    cgpa,cgpa_scale,cgpa_semester,show_cgpa,show_cgpa_updated_date,cgpa_updated_at)
+                VALUES (@id,@qual,@inst,@desc,@status,@order,@score,@scale,@semester,@show,@showDate,
+                    CASE WHEN @score IS NOT NULL THEN SYSUTCDATETIME() END)
+                """);
+            item.BindPerformance(cmd);
             PortfolioDatabase.AddParam(cmd, "@id", DbType.Guid, id);
             PortfolioDatabase.AddParam(cmd, "@qual", DbType.String, item.Qualification.Trim(), 300);
             PortfolioDatabase.AddParam(cmd, "@inst", DbType.String, item.Institution.Trim(), 300);
@@ -349,10 +360,18 @@ public static partial class AdminContentEndpoints
         RequireAdmin(app.MapPut("/api/admin/education/{id:guid}", async (Guid id, EducationRequest item, HttpContext context, PortfolioDatabase database, IAntiforgery antiforgery, CancellationToken ct) =>
         {
             if (!await ValidateCsrfAsync(context, antiforgery)) return Results.BadRequest();
-            if (string.IsNullOrWhiteSpace(item.Qualification) || item.Qualification.Trim().Length > 300 || string.IsNullOrWhiteSpace(item.Institution) || item.Institution.Trim().Length > 300 || item.Description?.Length > 5000 || !IsValidStatus(item.Status)) return Results.BadRequest();
+            if (!item.ValidPerformance() || string.IsNullOrWhiteSpace(item.Qualification) || item.Qualification.Trim().Length > 300 || string.IsNullOrWhiteSpace(item.Institution) || item.Institution.Trim().Length > 300 || item.Description?.Length > 5000 || !IsValidStatus(item.Status)) return Results.BadRequest();
             if (!database.IsConfigured) return Results.StatusCode(503);
             await using var db = await database.OpenConnectionAsync(ct);
-            await using var cmd = PortfolioDatabase.CreateCommand(db, "UPDATE dbo.education SET qualification=@qual,institution=@inst,description=@desc,status=@status,display_order=@order WHERE id=@id");
+            await using var cmd = PortfolioDatabase.CreateCommand(db, """
+                UPDATE dbo.education SET qualification=@qual,institution=@inst,description=@desc,status=@status,display_order=@order,
+                    cgpa_updated_at=CASE WHEN @score IS NULL THEN NULL
+                        WHEN cgpa IS NULL OR cgpa<>@score OR cgpa_scale<>@scale OR COALESCE(cgpa_semester,0)<>COALESCE(@semester,0)
+                        THEN SYSUTCDATETIME() ELSE cgpa_updated_at END,
+                    cgpa=@score,cgpa_scale=@scale,cgpa_semester=@semester,show_cgpa=@show,show_cgpa_updated_date=@showDate
+                WHERE id=@id
+                """);
+            item.BindPerformance(cmd);
             PortfolioDatabase.AddParam(cmd, "@id", DbType.Guid, id);
             PortfolioDatabase.AddParam(cmd, "@qual", DbType.String, item.Qualification.Trim(), 300);
             PortfolioDatabase.AddParam(cmd, "@inst", DbType.String, item.Institution.Trim(), 300);
@@ -491,5 +510,21 @@ public static partial class AdminContentEndpoints
     public sealed record ProjectRequest(string Title, string Slug, string? ShortDescription, string? Overview, string? ProblemStatement, string? Solution, string? Contributions, string? Architecture, string? Challenges, string? LessonsLearned, string? ProjectType, string? ProjectState, string? RepositoryUrl, string? LiveDemoUrl, string Status, bool Featured, int DisplayOrder, string[]? Features, string[]? Technologies);
     public sealed record AchievementRequest(string Title, string? Description, string Status, int DisplayOrder, Guid? MediaId = null);
     public sealed record ExperienceRequest(string Title, string Organisation, string? Description, string Status, int DisplayOrder);
-    public sealed record EducationRequest(string Qualification, string Institution, string? Description, string Status, int DisplayOrder);
+    public sealed record EducationRequest(string Qualification, string Institution, string? Description, string Status, int DisplayOrder,
+        decimal? Cgpa = null, decimal CgpaScale = 10, int? CgpaSemester = null, bool ShowCgpa = false, bool ShowCgpaUpdatedDate = false)
+    {
+        public bool ValidPerformance() =>
+            CgpaScale is > 0 and <= 999999.99m && CgpaScale.Scale <= 2 &&
+            (Cgpa is decimal score ? score >= 0 && score <= CgpaScale && score.Scale <= 2 && CgpaSemester is null or > 0
+                : CgpaSemester is null && !ShowCgpa && !ShowCgpaUpdatedDate);
+
+        public void BindPerformance(DbCommand cmd)
+        {
+            PortfolioDatabase.AddParam(cmd,"@score",DbType.Decimal,Cgpa);
+            PortfolioDatabase.AddParam(cmd,"@scale",DbType.Decimal,CgpaScale);
+            PortfolioDatabase.AddParam(cmd,"@semester",DbType.Int32,CgpaSemester);
+            PortfolioDatabase.AddParam(cmd,"@show",DbType.Boolean,ShowCgpa);
+            PortfolioDatabase.AddParam(cmd,"@showDate",DbType.Boolean,ShowCgpaUpdatedDate);
+        }
+    }
 }

@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
@@ -7,18 +6,15 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
-using Portfolio.Api.Security;
 
 // Isolated LocalDB only. Generated credentials and keys are test-only and never printed.
-var cs = args.Contains("--portrait") ? @"Server=(localdb)\ME10XPortfolioTest;Database=ME10XPortraitCmsTest;Integrated Security=true;TrustServerCertificate=true" : @"Server=(localdb)\ME10XPortfolioTest;Database=ME10XPortfolioTest;Integrated Security=true;TrustServerCertificate=true";
+await using var fixture = args.Contains("--integrations") ? await IntegrationFixture.Create() : null;
+var cs = fixture?.Connection ?? (args.Contains("--portrait") ? @"Server=(localdb)\ME10XPortfolioTest;Database=ME10XPortraitCmsTest;Integrated Security=true;TrustServerCertificate=true" : @"Server=(localdb)\ME10XPortfolioTest;Database=ME10XPortfolioTest;Integrated Security=true;TrustServerCertificate=true");
 var id = Guid.NewGuid(); var email = $"{id}@example.invalid"; var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
-var secret = RandomNumberGenerator.GetBytes(20); var temporary = Path.Combine(Path.GetTempPath(), "me10x-auth-test-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(temporary);
+var temporary = Path.Combine(Path.GetTempPath(), "me10x-auth-test-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(temporary);
 var keys = Directory.CreateDirectory(Path.Combine(temporary, "keys"));
-var provider = DataProtectionProvider.Create(keys, builder => builder.SetApplicationName("ME10X.LocalIntegrationTests"));
-var protectedSecret = new MfaSecrets(provider).Protect(id, secret);
 var hash = new PasswordHasher<string>().HashPassword(id.ToString(), password);
 var certRequest = new CertificateRequest("CN=localhost", RSA.Create(2048), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 var san = new SubjectAlternativeNameBuilder(); san.AddDnsName("localhost"); certRequest.CertificateExtensions.Add(san.Build());
@@ -26,57 +22,77 @@ using var cert = certRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-
 var certPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)); var certPath = Path.Combine(temporary, "test.pfx"); await File.WriteAllBytesAsync(certPath, cert.Export(X509ContentType.Pfx, certPassword));
 using var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start(); var port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
 await using var db = new SqlConnection(cs); await db.OpenAsync();
-await using (var seed = new SqlCommand(args.Contains("--bootstrap") ? "INSERT dbo.admin_users(id,email,password_hash,enabled,mfa_confirmed) VALUES (@id,@email,@hash,0,0)" : "INSERT dbo.admin_users(id,email,password_hash,enabled,mfa_confirmed,mfa_secret_protected) VALUES (@id,@email,@hash,1,1,@secret)", db)) { seed.Parameters.AddWithValue("@id", id); seed.Parameters.AddWithValue("@email", email); seed.Parameters.AddWithValue("@hash", hash); if (!args.Contains("--bootstrap")) seed.Parameters.AddWithValue("@secret", protectedSecret); await seed.ExecuteNonQueryAsync(); }
+await using (var seed = new SqlCommand("INSERT dbo.admin_users(id,email,password_hash,enabled) VALUES (@id,@email,@hash,1)", db))
+{
+    seed.Parameters.AddWithValue("@id", id);
+    seed.Parameters.AddWithValue("@email", email);
+    seed.Parameters.AddWithValue("@hash", hash);
+    await seed.ExecuteNonQueryAsync();
+}
 Guid? mediaId = null; Guid? pdfId = null; Guid? projectId = null; Process? process = null;
 try
 {
-    if (args.Contains("--bootstrap"))
-    {
-        static string CodeAt(byte[] key, long counter) { var input = new byte[8]; BinaryPrimitives.WriteInt64BigEndian(input, counter); var digest = HMACSHA1.HashData(key, input); var offset = digest[^1] & 15; return ((BinaryPrimitives.ReadInt32BigEndian(digest.AsSpan(offset, 4)) & int.MaxValue) % 1_000_000).ToString("D6"); }
-        var bootstrap = new AdminBootstrap(new MfaSecrets(provider)); var now = DateTimeOffset.UtcNow; var bootstrapCounter = now.ToUnixTimeSeconds() / 30; var codes = Enumerable.Range(0, 10).Select(_ => RecoveryCodes.Generate()).ToArray();
-        if (await bootstrap.EnrollAsync(db, id, password + "wrong", protectedSecret, CodeAt(secret, bootstrapCounter - 1), codes, now, default)) throw new Exception("Enrollment accepted the wrong password");
-        if (!await bootstrap.EnrollAsync(db, id, password, protectedSecret, CodeAt(secret, bootstrapCounter - 1), codes, now, default)) throw new Exception("Enrollment failed");
-        if (await bootstrap.ActivateAsync(db, id, password, CodeAt(secret, bootstrapCounter - 1), now, default)) throw new Exception("Activation accepted the enrollment code again");
-        if (!await bootstrap.ActivateAsync(db, id, password, CodeAt(secret, bootstrapCounter), now, default)) throw new Exception("Activation failed");
-        if (await bootstrap.RecoverAsync(db, id, password + "wrong", codes[0], default)) throw new Exception("Recovery accepted the wrong password");
-        if (!await bootstrap.RecoverAsync(db, id, password, codes[0], default)) throw new Exception("Recovery failed");
-        if (await bootstrap.RecoverAsync(db, id, password, codes[0], default)) throw new Exception("Recovery code was reusable");
-        await using var verify = new SqlCommand("SELECT COUNT(*) FROM dbo.admin_users WHERE id=@id AND enabled=0 AND mfa_confirmed=0 AND mfa_secret_protected IS NULL AND session_version=2", db); verify.Parameters.AddWithValue("@id", id);
-        if (Convert.ToInt32(await verify.ExecuteScalarAsync()) != 1) throw new Exception("Recovery did not revoke and reset the account");
-        Console.WriteLine("MFA enrollment, activation, recovery, and replay safeguards passed against LocalDB."); return;
-    }
     var api = Path.GetFullPath(Path.Combine("server", "Portfolio.Api", "bin", "Debug", "net10.0", "Portfolio.Api.dll"));
     var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
     start.ArgumentList.Add(api); start.Environment["ASPNETCORE_ENVIRONMENT"] = "Testing"; start.Environment["ExperimentalAdminLogin"] = "true"; start.Environment["ConnectionStrings__Portfolio"] = cs; start.Environment["AuthTestKeyDirectory"] = keys.FullName; start.Environment["Site__PublicUrl"] = "https://portfolio.example.invalid/"; start.Environment["Frontend__IndexPath"] = Path.GetFullPath(Path.Combine("dist", "index.html")); start.Environment["Frontend__DistDirectory"] = Path.GetFullPath("dist"); start.Environment["ASPNETCORE_URLS"] = $"https://127.0.0.1:{port}"; start.Environment["ASPNETCORE_Kestrel__Certificates__Default__Path"] = certPath; start.Environment["ASPNETCORE_Kestrel__Certificates__Default__Password"] = certPassword;
+    start.Environment["Email__Enabled"]="false";
+    start.Environment["GitHub__Token"]="";
+    start.Environment["Database__Provider"]="SqlServer";
+    start.Environment["Turnstile__Secret"]="";
+    if (fixture!=null)
+    {
+        start.Environment["ASPNETCORE_ENVIRONMENT"]="Development";
+        start.Environment["Email__ProcessQueue"]="false"; // Only the test's fake HTTP handler drains this database.
+        start.Environment["Email__Enabled"]="true";
+        start.Environment["Email__ApiKey"]="mock";
+        start.Environment["Email__OwnerAddress"]="owner@example.invalid";
+        start.Environment["Email__SenderAddress"]="me@example.invalid";
+    }
     process = Process.Start(start) ?? throw new Exception("Unable to start test API"); process.OutputDataReceived += (_, _) => { }; process.ErrorDataReceived += (_, _) => { }; process.BeginOutputReadLine(); process.BeginErrorReadLine();
     using var handler = new HttpClientHandler { CookieContainer = new CookieContainer(), ServerCertificateCustomValidationCallback = (_, _, _, _) => true };
     using var client = new HttpClient(handler) { BaseAddress = new Uri($"https://localhost:{port}"), Timeout = TimeSpan.FromSeconds(5) };
     for (var attempt = 0; ; attempt++) { try { using var ready = await client.GetAsync("/api/auth/csrf"); if (ready.IsSuccessStatusCode) break; } catch (HttpRequestException) { } if (attempt >= 40 || process.HasExited) throw new Exception("Test API did not start"); await Task.Delay(250); }
     using (var anonymous = await client.GetAsync("/api/admin/skills")) if (anonymous.StatusCode != HttpStatusCode.Unauthorized) throw new Exception("Anonymous CMS access was not denied");
+    if (fixture!=null)
+    {
+        if (!args.Contains("--lockout")) await fixture.Verify(client,db);
+    }
     if (args.Contains("--portrait")) { using var anonymous = await client.GetAsync("/api/admin/profile/portrait"); if (anonymous.StatusCode != HttpStatusCode.Unauthorized) throw new Exception("Anonymous portrait settings access was not denied"); }
     using (var registration = await client.PostAsJsonAsync("/api/auth/register", new { email, password })) if (registration.StatusCode != HttpStatusCode.NotFound) throw new Exception("Public registration was unexpectedly exposed");
     async Task<string> Csrf() { using var response = await client.GetAsync("/api/auth/csrf"); response.EnsureSuccessStatusCode(); using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync()); return json.RootElement.GetProperty("token").GetString()!; }
     if (args.Contains("--lockout"))
     {
-        for (var attempt = 0; attempt < 5; attempt++) { using var failure = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login") { Content = JsonContent.Create(new { email, password = password + "wrong", code = "000000" }) }; failure.Headers.Add("X-CSRF-TOKEN", await Csrf()); using var response = await client.SendAsync(failure); if (response.StatusCode != HttpStatusCode.Unauthorized) throw new Exception($"Unexpected failed-login status {(int)response.StatusCode}"); }
+        for (var attempt = 0; attempt < 5; attempt++) { using var failure = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login") { Content = JsonContent.Create(new { email, password = password + "wrong" }) }; failure.Headers.Add("X-CSRF-TOKEN", await Csrf()); using var response = await client.SendAsync(failure); if (response.StatusCode != HttpStatusCode.Unauthorized) throw new Exception($"Unexpected failed-login status {(int)response.StatusCode}"); }
         await using var checkLock = new SqlCommand("SELECT COUNT(*) FROM dbo.admin_users WHERE id=@id AND failed_attempts=5 AND locked_until>SYSUTCDATETIME()", db); checkLock.Parameters.AddWithValue("@id", id); if (Convert.ToInt32(await checkLock.ExecuteScalarAsync()) != 1) throw new Exception("Account lockout was not persisted");
-        using var limited = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login") { Content = JsonContent.Create(new { email, password, code = "000000" }) }; limited.Headers.Add("X-CSRF-TOKEN", await Csrf()); using var limitedResponse = await client.SendAsync(limited); if (limitedResponse.StatusCode != HttpStatusCode.TooManyRequests) throw new Exception("Login rate limit was not enforced");
+        using var limited = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login") { Content = JsonContent.Create(new { email, password }) }; limited.Headers.Add("X-CSRF-TOKEN", await Csrf()); using var limitedResponse = await client.SendAsync(limited); if (limitedResponse.StatusCode != HttpStatusCode.TooManyRequests) throw new Exception("Login rate limit was not enforced");
         Console.WriteLine("Five failed logins persisted account lockout and triggered the test API rate limit."); return;
     }
-    using (var noCsrfLogin = await client.PostAsJsonAsync("/api/auth/login", new { email, password, code = "000000" })) if (noCsrfLogin.StatusCode != HttpStatusCode.BadRequest) throw new Exception("Login without CSRF was not rejected");
-    var counter = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30; var counterBytes = new byte[8]; BinaryPrimitives.WriteInt64BigEndian(counterBytes, counter); var digest = HMACSHA1.HashData(secret, counterBytes); var offset = digest[^1] & 15; var otp = ((BinaryPrimitives.ReadInt32BigEndian(digest.AsSpan(offset, 4)) & int.MaxValue) % 1_000_000).ToString("D6");
-    using (var login = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login") { Content = JsonContent.Create(new { email, password, code = otp }) }) { login.Headers.Add("X-CSRF-TOKEN", await Csrf()); using var response = await client.SendAsync(login); if (response.StatusCode != HttpStatusCode.NoContent) throw new Exception($"Login returned {(int)response.StatusCode}"); }
+    using (var noCsrfLogin = await client.PostAsJsonAsync("/api/auth/login", new { email, password })) if (noCsrfLogin.StatusCode != HttpStatusCode.BadRequest) throw new Exception("Login without CSRF was not rejected");
+    using (var login = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login") { Content = JsonContent.Create(new { email, password }) }) { login.Headers.Add("X-CSRF-TOKEN", await Csrf()); using var response = await client.SendAsync(login); if (response.StatusCode != HttpStatusCode.NoContent) throw new Exception($"Login returned {(int)response.StatusCode}"); }
     using (var session = await client.GetAsync("/api/auth/session")) if (!session.IsSuccessStatusCode) throw new Exception("Authenticated session failed");
-    if (args.Contains("--recovery"))
+    if (fixture!=null)
     {
-        var recoveryCode = RecoveryCodes.Generate(); await using (var insert = new SqlCommand("INSERT dbo.admin_recovery_codes(admin_user_id,code_hash) VALUES (@id,@hash)", db)) { insert.Parameters.AddWithValue("@id", id); insert.Parameters.AddWithValue("@hash", RecoveryCodes.Hash(recoveryCode)!); await insert.ExecuteNonQueryAsync(); }
-        var bootstrap = new AdminBootstrap(new MfaSecrets(provider));
-        if (await bootstrap.RecoverAsync(db, id, password + "wrong", recoveryCode, default)) throw new Exception("Recovery accepted a wrong password");
-        if (await bootstrap.RecoverAsync(db, id, password, RecoveryCodes.Generate(), default)) throw new Exception("Recovery accepted an invalid code");
-        if (!await bootstrap.RecoverAsync(db, id, password, recoveryCode, default)) throw new Exception("Valid recovery failed");
-        using var revoked = await client.GetAsync("/api/auth/session"); if (revoked.StatusCode != HttpStatusCode.Unauthorized) throw new Exception("Recovery did not revoke the active cookie");
-        if (await bootstrap.RecoverAsync(db, id, password, recoveryCode, default)) throw new Exception("Recovery code was reused");
-        Console.WriteLine("Recovery required password and one-time code, disabled the account, and revoked the active session."); return;
+        const string endpoint="/api/admin/manage/integrations";
+        (await client.GetAsync(endpoint)).EnsureSuccessStatusCode();
+        (await client.GetAsync("/api/admin/manage/enquiries")).EnsureSuccessStatusCode();
+        if ((await client.PostAsync(endpoint+"/sync",null)).StatusCode!=HttpStatusCode.BadRequest)
+            throw new Exception("Missing CSRF accepted");
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN",await Csrf());
+        await IntegrationFixture.CheckEducation(client);
+        var enquiryId=(Guid)(await new SqlCommand("SELECT id FROM dbo.contact_messages",db).ExecuteScalarAsync())!;
+        await new SqlCommand("UPDATE dbo.enquiry_mail SET state='Failed' WHERE kind='owner'",db).ExecuteNonQueryAsync();
+        var retry=endpoint+"/retry/"+enquiryId+"/owner";
+        (await client.PostAsync(retry,null)).EnsureSuccessStatusCode();
+        if((await client.PostAsync(retry,null)).StatusCode!=HttpStatusCode.Conflict)
+            throw new Exception("Duplicate retry accepted");
+        var options=new {username="new-user",heading="History",summary="",display_order=25,visible=true,visitor=false,owner_mail=true};
+        (await client.PostAsJsonAsync(endpoint,options)).EnsureSuccessStatusCode();
+        var switched=await client.GetFromJsonAsync<JsonElement>("/api/github/activity");
+        if(!switched.GetProperty("waiting").GetBoolean())throw new Exception("Mixed GitHub accounts");
+        if((await client.PostAsync(endpoint+"/sync",null)).StatusCode!=HttpStatusCode.ServiceUnavailable)
+            throw new Exception("Missing token not handled");
+        Console.WriteLine("CMS authentication, CSRF, enquiries, settings and account isolation passed.");
+        client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
     }
     using (var withoutCsrf = await client.PostAsJsonAsync("/api/admin/skills", new { name = "test", description = (string?)null, isLearning = false, status = "draft", displayOrder = 0 })) if (withoutCsrf.StatusCode != HttpStatusCode.BadRequest) throw new Exception("CMS write without CSRF was not rejected");
     var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
@@ -133,12 +149,19 @@ try
         Console.WriteLine("Portrait, résumé, gallery, and sitemap publication checks passed.");
     }
     var savedCookie = handler.CookieContainer.GetCookies(client.BaseAddress!).Cast<Cookie>().Single(cookie => cookie.Name == ".AspNetCore.Cookies");
+    if (!savedCookie.HttpOnly || !savedCookie.Secure) throw new Exception("Expected protected HTTPS session cookie");
+    using (var noCsrfLogout = await client.PostAsync("/api/auth/logout", null))
+        if (noCsrfLogout.StatusCode != HttpStatusCode.BadRequest) throw new Exception("Logout without CSRF succeeded");
     var savedCookieHeader = $"{savedCookie.Name}={savedCookie.Value}";
+    using (var resumed = new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true, UseCookies = false }) { BaseAddress = client.BaseAddress })
+    {
+        resumed.DefaultRequestHeaders.Add("Cookie", savedCookieHeader);
+        (await resumed.GetAsync("/api/auth/session")).EnsureSuccessStatusCode();
+    }
     using (var logout = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout")) { logout.Headers.Add("X-CSRF-TOKEN", await Csrf()); using var response = await client.SendAsync(logout); if (response.StatusCode != HttpStatusCode.NoContent) throw new Exception("Logout failed"); }
     using (var session = await client.GetAsync("/api/auth/session")) if (session.StatusCode != HttpStatusCode.Unauthorized) throw new Exception("Session survived logout");
     using (var stolenHandler = new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true, UseCookies = false }) using (var stolen = new HttpClient(stolenHandler) { BaseAddress = client.BaseAddress }) { stolen.DefaultRequestHeaders.TryAddWithoutValidation("Cookie", savedCookieHeader); using var response = await stolen.GetAsync("/api/auth/session"); if (response.StatusCode != HttpStatusCode.Unauthorized) throw new Exception("Copied cookie survived logout"); }
-    using (var replay = new HttpRequestMessage(HttpMethod.Post, "/api/auth/login") { Content = JsonContent.Create(new { email, password, code = otp }) }) { replay.Headers.Add("X-CSRF-TOKEN", await Csrf()); using var response = await client.SendAsync(replay); if (response.StatusCode != HttpStatusCode.Unauthorized) throw new Exception("Replayed TOTP was not rejected"); }
-    Console.WriteLine("MFA login, CSRF rejection, draft upload, anonymous denial, logout, and TOTP replay rejection passed against LocalDB.");
+    Console.WriteLine("Password login, CSRF, session persistence, draft media, anonymous denial, logout and revocation passed.");
 }
 finally
 {
@@ -146,8 +169,7 @@ finally
     if (projectId is not null) { await using var deleteRelations = new SqlCommand("DELETE dbo.project_media WHERE project_id=@id; DELETE dbo.projects WHERE id=@id AND title='Integration <unsafe> project'", db); deleteRelations.Parameters.AddWithValue("@id", projectId.Value); await deleteRelations.ExecuteNonQueryAsync(); }
     if (pdfId is not null) { await using var clearResume = new SqlCommand("UPDATE dbo.public_profile SET resume_media_id=NULL WHERE resume_media_id=@id; DELETE dbo.media_assets WHERE id=@id AND original_name='test.pdf'", db); clearResume.Parameters.AddWithValue("@id", pdfId.Value); await clearResume.ExecuteNonQueryAsync(); }
     if (mediaId is not null) { await using var clearPortrait = new SqlCommand("UPDATE dbo.public_profile SET portrait_media_id=NULL WHERE portrait_media_id=@id; DELETE dbo.media_assets WHERE id=@id AND original_name='test.png'", db); clearPortrait.Parameters.AddWithValue("@id", mediaId.Value); await clearPortrait.ExecuteNonQueryAsync(); }
-    await using (var deleteUser = new SqlCommand("DELETE dbo.admin_recovery_codes WHERE admin_user_id=@id AND EXISTS (SELECT 1 FROM dbo.admin_users WHERE id=@id AND email=@email); DELETE dbo.admin_users WHERE id=@id AND email=@email", db)) { deleteUser.Parameters.AddWithValue("@id", id); deleteUser.Parameters.AddWithValue("@email", email); await deleteUser.ExecuteNonQueryAsync(); }
-    CryptographicOperations.ZeroMemory(secret);
+    await using (var deleteUser = new SqlCommand("DELETE dbo.admin_users WHERE id=@id AND email=@email", db)) { deleteUser.Parameters.AddWithValue("@id", id); deleteUser.Parameters.AddWithValue("@email", email); await deleteUser.ExecuteNonQueryAsync(); }
     // Only delete the fresh test directory after validating its resolved parent and name.
     var resolved = Path.GetFullPath(temporary); var tempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
     if (string.Equals(Path.GetDirectoryName(resolved)?.TrimEnd(Path.DirectorySeparatorChar), tempRoot, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(resolved).StartsWith("me10x-auth-test-", StringComparison.Ordinal)) Directory.Delete(resolved, recursive: true);

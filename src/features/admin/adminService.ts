@@ -17,7 +17,14 @@ export interface ProjectPayload {
 export interface AdminProjectDetail extends ProjectPayload { id: string; seoTitle: string | null; seoDescription: string | null }
 export interface Achievement { id: string; title: string; description: string | null; status: ContentStatus; displayOrder: number; mediaId: string | null }
 export interface Experience { id: string; title: string; organisation: string; description: string | null; status: ContentStatus; displayOrder: number }
-export interface Education { id: string; qualification: string; institution: string; description: string | null; status: ContentStatus; displayOrder: number }
+export interface PerformanceFields {
+  cgpa: number | null;
+  cgpaScale: number;
+  cgpaSemester: number | null;
+  showCgpa: boolean;
+  showCgpaUpdatedDate: boolean;
+}
+export interface Education extends PerformanceFields { cgpaUpdatedAt?: string | null; id: string; qualification: string; institution: string; description: string | null; status: ContentStatus; displayOrder: number }
 export interface GalleryItem { mediaId: string; name: string; status: string; displayOrder: number }
 
 async function request(path: string, init?: RequestInit) {
@@ -92,5 +99,5 @@ export async function deleteExperience(id: string) { await sendJson(`/api/admin/
 
 export async function educationItems() { return (await request('/api/admin/education')).json() as Promise<Education[]>; }
 export async function createEducation(item: Omit<Education, 'id'>) { return (await sendJson('/api/admin/education', 'POST', item)).json() as Promise<{ id: string }>; }
-export async function updateEducation(item: Education) { await sendJson(`/api/admin/education/${encodeURIComponent(item.id)}`, 'PUT', { qualification: item.qualification, institution: item.institution, description: item.description, status: item.status, displayOrder: item.displayOrder }); }
+export async function updateEducation(item: Education) { await sendJson(`/api/admin/education/${encodeURIComponent(item.id)}`, 'PUT', { qualification: item.qualification, institution: item.institution, description: item.description, status: item.status, displayOrder: item.displayOrder, cgpa: item.cgpa, cgpaScale: item.cgpaScale, cgpaSemester: item.cgpaSemester, showCgpa: item.showCgpa, showCgpaUpdatedDate: item.showCgpaUpdatedDate }); }
 export async function deleteEducation(id: string) { await sendJson(`/api/admin/education/${encodeURIComponent(id)}`, 'DELETE'); }

@@ -345,6 +345,15 @@
   color: var(--color-accent);
 }
 
+.education-grade { min-width:0; display:grid; gap:.85rem; padding:1rem; border:1px solid #493b27; border-radius:10px }
+.education-grade legend { padding-inline:.4rem; font-weight:600; color:var(--color-accent) }
+.education-grade > div:first-of-type { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:1rem }
+.education-grade :is(label,input) { min-width:0 }
+.education-grade button { justify-self:start }
+.education-actions { display:flex; flex-wrap:wrap; gap:.75rem }
+.cms-shell form:has(.education-grade) { min-width:0; grid-template-columns:minmax(0,1fr); margin-top:1rem }
+.cms-shell form:has(.education-grade) :is(input,textarea) { min-width:0 }
+
 .cms-list {
   list-style: none;
   padding: 0;

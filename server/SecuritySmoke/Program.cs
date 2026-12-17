@@ -1,3 +1,4 @@
+using Portfolio.Api.Integrations;
 using System.Text;
 using Portfolio.Api.Data;
 using Portfolio.Api.Security;
@@ -7,6 +8,15 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Portfolio.Api.Admin;
 
+var startDay = new DateOnly(2023,12,30);
+var calendar = Enumerable.Range(0,63).Select(i=>new ActivityDay(startDay.AddDays(i),i==62?0:2,1)).ToDictionary(x=>x.Date);
+var summary = ActivityStats.Calculate(calendar,startDay,new DateOnly(2024,3,1));
+if (summary.Total!=124 || summary.ThisYear!=120 || summary.Current!=62 || summary.Longest!=62 || summary.Missing!=0)
+    throw new Exception("Leap year or year boundary");
+calendar.Remove(new DateOnly(2024,2,28));
+summary=ActivityStats.Calculate(calendar,startDay,new DateOnly(2024,3,1));
+if (summary.Current!=1 || summary.Missing!=1 || summary.Longest!=60) throw new Exception("Missing day");
+Console.WriteLine("Streak, leap year and incomplete history checks passed.");
 foreach (var (platform, input, expected) in new[] {
     ("GitHub", "", true), ("Email", "dev+work@example.org", true),
     ("Email", "mailto:x@example.org?bcc=x@example.org", false),
@@ -20,35 +30,6 @@ foreach (var (platform, input, expected) in new[] {
 }
 Console.WriteLine("Social destination validation passed.");
 
-// RFC 6238 Appendix B: 59 seconds, SHA-1, eight-digit result 94287082;
-// the six-digit truncation is 287082.
-var secret = Encoding.ASCII.GetBytes("12345678901234567890");
-var time = DateTimeOffset.FromUnixTimeSeconds(59);
-if (Totp.Verify(secret, "287082", time, null) != 1) throw new Exception("RFC vector failed");
-if (Totp.Verify(secret, "287082", time, 1) is not null) throw new Exception("Replay was accepted");
-if (Totp.Verify(secret, "287083", time, null) is not null) throw new Exception("Invalid code was accepted");
-if (Totp.Verify(secret, "２８７０８２", time, null) is not null) throw new Exception("Non-ASCII input was accepted");
-Console.WriteLine("TOTP known vector, replay and invalid-code checks passed.");
-var protection = new MfaSecrets(new EphemeralDataProtectionProvider());
-var owner = Guid.NewGuid(); var other = Guid.NewGuid(); var generated = protection.Generate();
-var ciphertext = protection.Protect(owner, generated);
-if (ciphertext.AsSpan().IndexOf(generated) >= 0) throw new Exception("Secret visible in protected output");
-if (!CryptographicOperations.FixedTimeEquals(generated, protection.Unprotect(owner, ciphertext))) throw new Exception("MFA secret roundtrip failed");
-try { protection.Unprotect(other, ciphertext); throw new Exception("A different account decrypted the secret"); } catch (CryptographicException) { }
-Console.WriteLine("MFA secret protection and account isolation checks passed.");
-var enrollment = new MfaEnrollment(protection);
-var pending = enrollment.Begin(owner);
-if (pending.Secret.Length != 20 || pending.ProtectedSecret.Length == 0) throw new Exception("Enrollment did not create a secret");
-if (enrollment.Confirm(other, pending.ProtectedSecret, "123456", time) is not null) throw new Exception("Other account confirmed enrollment");
-var protectedKnown = protection.Protect(owner, secret);
-if (enrollment.Confirm(owner, protectedKnown, "287082", time) != 1) throw new Exception("Enrollment confirmation failed");
-CryptographicOperations.ZeroMemory(pending.Secret);
-Console.WriteLine("MFA enrollment confirmation primitive checks passed.");
-var recovery = RecoveryCodes.Generate();
-if (recovery.Length != 32 || RecoveryCodes.Hash(recovery)?.Length != 32 || RecoveryCodes.Hash("invalid") is not null) throw new Exception("Recovery code checks failed");
-Console.WriteLine("Recovery code generation and validation checks passed.");
-if (Base32.Encode(Encoding.ASCII.GetBytes("foo")) != "MZXW6" || Base32.Encode([]) != "") throw new Exception("Base32 encoding failed");
-Console.WriteLine("Authenticator secret encoding checks passed.");
 if (MediaSignatures.Identify([137,80,78,71,13,10,26,10]) != "image/png") throw new Exception("PNG signature rejected");
 if (MediaSignatures.Identify([255,216,255]) != "image/jpeg") throw new Exception("JPEG signature rejected");
 if (MediaSignatures.Identify(Encoding.ASCII.GetBytes("RIFF0000WEBP")) != "image/webp") throw new Exception("WebP signature rejected");
@@ -63,9 +44,13 @@ try
     request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyEncipherment, false));
     using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
     var first = DataProtectionProvider.Create(new DirectoryInfo(temporary), builder => ProtectedKeyRing.Configure(builder, temporary, certificate));
-    var ciphertext2 = new MfaSecrets(first).Protect(owner, secret);
+    var secret = RandomNumberGenerator.GetBytes(32);
+    var ciphertext2 = first.CreateProtector("SharedSessionTest").Protect(secret);
+    if (ciphertext2.AsSpan().IndexOf(secret)>=0) throw new Exception("Protected payload exposed plaintext");
+    try { first.CreateProtector("OtherPurpose").Unprotect(ciphertext2); throw new Exception("Protection purpose isolation failed"); }
+    catch (CryptographicException) { }
     var second = DataProtectionProvider.Create(new DirectoryInfo(temporary), builder => ProtectedKeyRing.Configure(builder, temporary, certificate));
-    if (!CryptographicOperations.FixedTimeEquals(secret, new MfaSecrets(second).Unprotect(owner, ciphertext2))) throw new Exception("Shared key ring failed across providers");
+    if (!CryptographicOperations.FixedTimeEquals(secret, second.CreateProtector("SharedSessionTest").Unprotect(ciphertext2))) throw new Exception("Shared key ring failed across providers");
     var xml = File.ReadAllText(Directory.GetFiles(temporary, "*.xml").Single());
     if (!xml.Contains("encryptedSecret", StringComparison.Ordinal)) throw new Exception("Key ring was not encrypted at rest");
     Console.WriteLine("Certificate-protected shared key-ring checks passed.");

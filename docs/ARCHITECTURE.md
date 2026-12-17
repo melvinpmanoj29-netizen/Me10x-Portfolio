@@ -1,5 +1,5 @@
 # Architecture
 
-The SPA uses React, Vite, React Router, TanStack Query, React Hook Form and Zod. Routes are lazy-loaded: public pages share `AppShell`; `/admin/*` is isolated for future authenticated dashboard code. `components/` contains shared presentation primitives, `features/` contains route domains, and `lib/` owns infrastructure clients/types.
+React and Vite serve lazy-loaded React Router pages. TanStack Query hooks use feature services for API reads and invalidate related queries after CMS changes. The public shell and administrator dashboard have separate routes.
 
-Supabase is the source of truth. The browser uses only the publishable key. Query hooks/services will consume typed database results and invalidate caches after admin mutations. A typed `site_sections` registry in Phase 3 will map approved keys to React components; database content never executes code.
+ASP.NET Core authenticates administrators, validates writes and serves published data. PortfolioDatabase uses Npgsql for Neon PostgreSQL and SqlClient for local SQL Server. The site_sections registry maps approved section names to components.

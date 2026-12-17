@@ -1,5 +1,5 @@
 # Security
 
-RLS is enabled on every application table. The `is_admin()` security-definer function checks only the server-owned `admin_users` table. There is no client policy to create administrator membership. Published portfolio records are the only intended anonymous reads; drafts, enquiries and audit logs are admin-only.
+The ASP.NET Core API verifies password hashes and uses an HttpOnly cookie with a one-hour non-sliding lifetime. Production requires HTTPS, secure cookies and an allowed frontend origin. Keep the Data Protection key and persisted key ring secure across restarts. The server checks account enablement, role and session version. Logout increments the version. Keep login rate limiting and account lockout enabled.
 
-Contact submission has intentionally no anonymous insert policy. Phase 2 must use an Edge Function with schema validation, rate limiting and spam controls. Storage is divided into public published assets and private assets; admin-only storage writes are policy-protected. Configure CSP, authentication forms, password recovery, MFA and audit writes in Phase 3.
+Privileged writes require admin authorization and antiforgery tokens. The API exposes only published portfolio content. Treat media visibility independently from references. The contact API validates submissions, limits requests and verifies Turnstile outside the Development loopback challenge. Keep API credentials on the server. See [deployment](PRODUCTION_DEPLOYMENT.md).

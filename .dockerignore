@@ -15,7 +15,6 @@ scripts
 docs
 public
 src
-supabase
 index.html
 package.json
 package-lock.json

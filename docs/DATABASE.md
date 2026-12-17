@@ -1,5 +1,5 @@
 # Database
 
-`supabase/migrations/202612080001_initial_schema.sql` defines profiles, trusted admin membership, taxonomy, projects and relations, media, achievements, timelines, services, social links, section/settings configuration, enquiries and audits. All identifiers are UUIDs where appropriate; project slugs and technology slugs are unique; public listing indexes support published ordering.
+Production uses Neon PostgreSQL with server/migrations-postgres and the PostgresMigrate checksum ledger. Development also supports SQL Server using server/migrations and DevDatabase. Apply only the matching provider scripts. Never change recorded migration files. See [deployment](PRODUCTION_DEPLOYMENT.md) and [pending features](ACTIVITY_AND_EMAIL.md).
 
-Publication is represented by `draft`, `published`, and `archived`. Projects additionally use soft deletion. `supabase/seed.sql` includes only user-supplied, non-confidential draft content and no credentials or invented metadata. Generate strongly typed client types with `npm run supabase:types` after setting `SUPABASE_PROJECT_ID`.
+The API owns parameterized database access. Publication states are draft, published and archived. Projects also support soft deletion. The API serves published binary media and restricts enquiries to administrators. Back up all data and security keys before migration.

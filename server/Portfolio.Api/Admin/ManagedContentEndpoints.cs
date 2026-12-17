@@ -28,7 +28,16 @@ public static class ManagedContentEndpoints
             if (!Collections.TryGetValue(kind,out var spec)) return Results.NotFound();
             context.Response.Headers.CacheControl="no-store";
             await using var db=await database.OpenConnectionAsync(ct);
-            var fields=kind=="enquiries" ? "id,name,email,service,description,budget,deadline,created_at,status,notes" : "id,"+string.Join(",",spec.Fields.Select(f=>f.Name));
+            if (kind=="enquiries") return Results.Ok(await Rows(db,"""
+                SELECT m.id,m.name,m.email,m.service,m.description,m.budget,m.deadline,m.created_at,m.status,m.notes,
+                    v.state AS visitor_state,v.attempted AS visitor_attempt,v.failure AS visitor_failure,
+                    o.state AS owner_state,o.attempted AS owner_attempt,o.failure AS owner_failure
+                FROM dbo.contact_messages m
+                LEFT JOIN dbo.enquiry_mail v ON v.enquiry_id=m.id AND v.kind='visitor'
+                LEFT JOIN dbo.enquiry_mail o ON o.enquiry_id=m.id AND o.kind='owner'
+                ORDER BY m.created_at DESC
+                """,ct));
+            var fields="id,"+string.Join(",",spec.Fields.Select(f=>f.Name));
             return Results.Ok(await Rows(db,$"SELECT {fields} FROM dbo.{spec.Table}"+(kind=="covers"?" WHERE deleted_at IS NULL":""),ct));
         });
         group.MapMethods("/{kind}/{id:guid}",["PUT","DELETE"],async (string kind,Guid id,HttpContext context,PortfolioDatabase database,IAntiforgery antiforgery,CancellationToken ct)=>await Write(kind,id,context,database,antiforgery,ct));

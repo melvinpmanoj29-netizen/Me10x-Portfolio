@@ -37,6 +37,13 @@ public static class MediaIntegrityVerifier
 {
     public static string NormalizeGuid(Guid id) => id.ToString("D").ToLowerInvariant();
 
+    public static string ComputeMigrationSha256(string sql)
+    {
+        ArgumentNullException.ThrowIfNull(sql);
+        var normalizedLf = sql.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\r", "\n", StringComparison.Ordinal);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedLf)));
+    }
+
     public static MediaChecksumEntry ComputeEntry(Guid id, byte[] content)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -271,6 +278,16 @@ public static class MediaIntegrityVerifier
             throw new Exception("Regression test failed: byte length mismatch was not reported accurately.");
         }
 
-        Console.WriteLine("MediaIntegrityVerifier regression tests passed (row order, SQL Server vs Postgres UUID sort precedence, 1-bit binary corruption, missing record, byte length mismatch).");
+        // 5. Migration checksum normalization must match LF and CRLF line endings while rejecting content changes.
+        var lfMigrationHash = ComputeMigrationSha256("CREATE TABLE t(id int);\n");
+        var crlfMigrationHash = ComputeMigrationSha256("CREATE TABLE t(id int);\r\n");
+        var editedMigrationHash = ComputeMigrationSha256("CREATE TABLE t(id bigint);\n");
+        if (!string.Equals(lfMigrationHash, crlfMigrationHash, StringComparison.Ordinal) ||
+            string.Equals(lfMigrationHash, editedMigrationHash, StringComparison.Ordinal))
+        {
+            throw new Exception("Regression test failed: migration checksum normalization check failed.");
+        }
+
+        Console.WriteLine("MediaIntegrityVerifier regression tests passed (row order, SQL Server vs Postgres UUID sort precedence, 1-bit binary corruption, missing record, byte length mismatch, migration LF checksum).");
     }
 }

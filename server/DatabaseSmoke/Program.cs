@@ -1,5 +1,4 @@
 using Microsoft.Data.SqlClient;
-using Portfolio.Api.Security;
 
 // Only operates on the dedicated test instance and database; never drops existing data.
 const string master = @"Server=(localdb)\ME10XPortfolioTest;Database=master;Integrated Security=true;TrustServerCertificate=true";
@@ -47,7 +46,7 @@ await using (var connection = new SqlConnection(master))
 {
     await connection.OpenAsync();
     await using var check = new SqlCommand("SELECT DB_ID('ME10XPortfolioTest')", connection);
-    if (await check.ExecuteScalarAsync() is not DBNull) { if (!args.Contains("--resume-after-001") && !args.Contains("--verify-contact") && !args.Contains("--apply-media") && !args.Contains("--test-media") && !args.Contains("--seed-browser") && !args.Contains("--verify-browser") && !args.Contains("--test-skills") && !args.Contains("--apply-session") && !args.Contains("--test-session") && !args.Contains("--apply-lockout") && !args.Contains("--apply-mfa") && !args.Contains("--test-enrollment") && !args.Contains("--apply-recovery") && !args.Contains("--test-recovery") && !args.Contains("--test-activation") && !args.Contains("--apply-portrait")) throw new InvalidOperationException("Test database already exists; refusing to overwrite it."); }
+    if (await check.ExecuteScalarAsync() is not DBNull) { if (!args.Contains("--resume-after-001") && !args.Contains("--verify-contact") && !args.Contains("--apply-media") && !args.Contains("--test-media") && !args.Contains("--seed-browser") && !args.Contains("--verify-browser") && !args.Contains("--test-skills") && !args.Contains("--apply-session") && !args.Contains("--test-session") && !args.Contains("--apply-lockout") && !args.Contains("--apply-portrait")) throw new InvalidOperationException("Test database already exists; refusing to overwrite it."); }
     else { await using var create = new SqlCommand("CREATE DATABASE ME10XPortfolioTest", connection); await create.ExecuteNonQueryAsync(); }
 }
 var cs = new SqlConnectionStringBuilder(master) { InitialCatalog = "ME10XPortfolioTest" }.ConnectionString;
@@ -59,57 +58,6 @@ if (args.Contains("--apply-portrait"))
     if (await exists.ExecuteScalarAsync() is not DBNull) throw new InvalidOperationException("Portrait columns already exist.");
     await using var migration = new SqlCommand(await File.ReadAllTextAsync(Path.Combine("server", "migrations", "010_profile_portrait.sql")), db);
     await migration.ExecuteNonQueryAsync(); Console.WriteLine("Applied portrait profile migration."); return;
-}
-if (args.Contains("--test-activation"))
-{
-    await using var tx = (SqlTransaction)await db.BeginTransactionAsync(); var id = Guid.NewGuid();
-    await using var insert = new SqlCommand("INSERT dbo.admin_users(id,email,password_hash,enabled,mfa_confirmed,mfa_secret_protected,mfa_last_counter) VALUES (@id,@email,'test-only',0,1,0x010203,1)", db, tx);
-    insert.Parameters.AddWithValue("@id", id); insert.Parameters.AddWithValue("@email", $"{id}@example.invalid"); await insert.ExecuteNonQueryAsync();
-    if (await AdminActivation.ActivateAsync(db, id, default, tx)) throw new Exception("Account activated without recovery codes");
-    for (var i = 0; i < 8; i++) { await using var recovery = new SqlCommand("INSERT dbo.admin_recovery_codes(admin_user_id,code_hash) VALUES (@id,@hash)", db, tx); recovery.Parameters.AddWithValue("@id", id); recovery.Parameters.AddWithValue("@hash", RecoveryCodes.Hash(RecoveryCodes.Generate())!); await recovery.ExecuteNonQueryAsync(); }
-    if (!await AdminActivation.ActivateAsync(db, id, default, tx)) throw new Exception("Account with prerequisites did not activate");
-    if (await AdminActivation.ActivateAsync(db, id, default, tx)) throw new Exception("Account activated twice");
-    await tx.RollbackAsync(); Console.WriteLine("Activation prerequisites passed; fixture rolled back."); return;
-}
-if (args.Contains("--apply-recovery"))
-{
-    await using var exists = new SqlCommand("SELECT COUNT(*) FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.admin_recovery_codes') AND name='UX_admin_recovery_code'", db);
-    if (Convert.ToInt32(await exists.ExecuteScalarAsync()) != 0) throw new InvalidOperationException("Recovery index already exists.");
-    await using var migration = new SqlCommand(await File.ReadAllTextAsync(Path.Combine("server", "migrations", "009_recovery_uniqueness.sql")), db);
-    await migration.ExecuteNonQueryAsync(); Console.WriteLine("Applied recovery uniqueness migration."); return;
-}
-if (args.Contains("--test-recovery"))
-{
-    await using var tx = (SqlTransaction)await db.BeginTransactionAsync(); var id = Guid.NewGuid(); var code = RecoveryCodes.Generate(); var hash = RecoveryCodes.Hash(code)!;
-    await using var insert = new SqlCommand("INSERT dbo.admin_users(id,email,password_hash,enabled,mfa_confirmed) VALUES (@id,@email,'test-only',1,1); INSERT dbo.admin_recovery_codes(admin_user_id,code_hash) VALUES (@id,@hash);", db, tx);
-    insert.Parameters.AddWithValue("@id", id); insert.Parameters.AddWithValue("@email", $"{id}@example.invalid"); insert.Parameters.AddWithValue("@hash", hash); await insert.ExecuteNonQueryAsync();
-    if (await RecoveryCodes.ConsumeAsync(db, Guid.NewGuid(), code, default, tx)) throw new Exception("Other account consumed code");
-    if (!await RecoveryCodes.ConsumeAsync(db, id, code, default, tx)) throw new Exception("Recovery code not consumed");
-    if (await RecoveryCodes.ConsumeAsync(db, id, code, default, tx)) throw new Exception("Recovery code reused");
-    await tx.RollbackAsync(); Console.WriteLine("Recovery account isolation and single-use checks passed; fixture rolled back."); return;
-}
-if (args.Contains("--test-enrollment"))
-{
-    await using var tx = (SqlTransaction)await db.BeginTransactionAsync(); var id = Guid.NewGuid(); byte[] pending = [1,2,3,4];
-    await using var insert = new SqlCommand("INSERT dbo.admin_users(id,email,password_hash,enabled) VALUES (@id,@email,'test-only',0)", db, tx);
-    insert.Parameters.AddWithValue("@id", id); insert.Parameters.AddWithValue("@email", $"{id}@example.invalid"); await insert.ExecuteNonQueryAsync();
-    if (!await MfaEnrollment.StorePendingAsync(db, id, pending, default, tx)) throw new Exception("Pending enrollment not stored");
-    if (await MfaEnrollment.StorePendingAsync(db, id, [4,3,2,1], default, tx)) throw new Exception("Pending enrollment unexpectedly replaced");
-    if (await MfaCounter.ConfirmEnrollmentAsync(db, id, [4,3,2,1], 1, default, tx)) throw new Exception("Wrong secret confirmed");
-    if (!await MfaCounter.ConfirmEnrollmentAsync(db, id, pending, 1, default, tx)) throw new Exception("Enrollment confirmation failed");
-    if (await MfaCounter.ConfirmEnrollmentAsync(db, id, pending, 1, default, tx)) throw new Exception("Enrollment confirmed twice");
-    var enabledId = Guid.NewGuid();
-    await using var enabled = new SqlCommand("INSERT dbo.admin_users(id,email,password_hash,enabled) VALUES (@id,@email,'test-only',1)", db, tx);
-    enabled.Parameters.AddWithValue("@id", enabledId); enabled.Parameters.AddWithValue("@email", $"{enabledId}@example.invalid"); await enabled.ExecuteNonQueryAsync();
-    if (await MfaEnrollment.StorePendingAsync(db, enabledId, pending, default, tx)) throw new Exception("Enabled account accepted pending enrollment");
-    await tx.RollbackAsync(); Console.WriteLine("MFA enrollment SQL checks passed; fixture rolled back."); return;
-}
-if (args.Contains("--apply-mfa"))
-{
-    await using var exists = new SqlCommand("SELECT COL_LENGTH('dbo.admin_users','mfa_confirmed')", db);
-    if (await exists.ExecuteScalarAsync() is not DBNull) throw new InvalidOperationException("MFA columns already exist.");
-    await using var migration = new SqlCommand(await File.ReadAllTextAsync(Path.Combine("server", "migrations", "008_admin_mfa.sql")), db);
-    await migration.ExecuteNonQueryAsync(); Console.WriteLine("Applied MFA storage migration; MFA remains disabled."); return;
 }
 if (args.Contains("--apply-lockout"))
 {

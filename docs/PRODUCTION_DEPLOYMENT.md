@@ -85,7 +85,7 @@ dotnet run --project server/PostgresMigrate -- --migrate
 
 What `--migrate` does:
 - Creates the `me10x_migrations` ledger table safely (refusing to run if unrecognized tables already exist without the ledger).
-- Applies [server/migrations-postgres/001_initial_schema.sql](file:///e:/projects/My_projects/My-Portfolio/server/migrations-postgres/001_initial_schema.sql) and [002_data_protection_keys.sql](file:///e:/projects/My_projects/My-Portfolio/server/migrations-postgres/002_data_protection_keys.sql) inside transactions.
+- Applies sequential PostgreSQL migrations in [server/migrations-postgres/](file:///e:/projects/My_projects/My-Portfolio/server/migrations-postgres) (`001_initial_schema.sql` through `006_cleanup_legacy_mfa.sql`) inside transactions.
 - Records SHA-256 checksums so already-applied scripts are verified and never re-run destructively.
 
 ### Applying Future Schema Migrations Safely
@@ -109,7 +109,7 @@ Transfer all existing records, UUIDs, relationships, timestamps, password hashes
 # 1. Dry run (read-only check of source row counts, media byte sizes/SHA-256, and destination readiness)
 dotnet run --project server/PostgresMigrate -- --dry-run
 
-# 2. Atomic transactional transfer (dependency-ordered across all 19 tables, verifies counts & SHA-256 checksums)
+# 2. Atomic transactional transfer (dependency-ordered across core portfolio/admin tables, verifies counts & SHA-256 checksums)
 dotnet run --project server/PostgresMigrate -- --transfer
 
 # 3. Independent post-transfer integrity check

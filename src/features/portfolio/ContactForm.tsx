@@ -27,7 +27,7 @@ export function ContactForm() {
     return () => { if (widget) window.turnstile?.remove(widget); script.remove(); };
   }, [sitekey]);
   async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!token) return;
+    event.preventDefault(); if (!token || status === 'sending') return;
     const form = event.currentTarget; const fields = new FormData(form);
     setStatus('sending');
     try { const response = await fetch(apiUrl('/api/contact'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: fields.get('name'), email: fields.get('email'), service: fields.get('service'), description: fields.get('description'), budget: fields.get('budget'), deadline: fields.get('deadline') || null, website: fields.get('website'), token }) }); setStatus(response.ok ? 'success' : 'error'); if (response.ok) form.reset(); } catch { setStatus('error'); } finally { setToken(''); if(local)void contactChallenge().then(result=>setTimeout(()=>setToken(result.token??''),2100)).catch(()=>{}); if (widgetRef.current) window.turnstile?.reset(widgetRef.current); }
